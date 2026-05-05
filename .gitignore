@@ -55,10 +55,10 @@ coverage.xml
 *.cover
 
 # Project-specific data and outputs
-data/
-!data/.gitkeep
-reports/
-!reports/.gitkeep
+/data/
+!/data/.gitkeep
+/reports/
+!/reports/.gitkeep
 runs/
 *.parquet
 *.duckdb

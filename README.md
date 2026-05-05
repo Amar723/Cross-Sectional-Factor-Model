@@ -29,8 +29,8 @@ export ALPHAVANTAGE_API_KEY=YOUR_KEY_HERE
 
 # 3. one-time bootstrap (will run incrementally as the AV budget allows)
 csfm ingest universe
-csfm ingest prices                     # full Russell 3000 from yfinance, fast
-csfm ingest fundamentals --n-calls 20  # uses 20 of your daily 25 AV calls
+csfm ingest prices
+csfm ingest fundamentals --n-calls 20
 csfm ingest news --n-calls 3
 csfm ingest insider --n-calls 2
 
@@ -41,6 +41,47 @@ csfm train lgbm --optuna
 # 5. backtest and report
 csfm backtest --optimizer cvxpy
 csfm report
+```
+
+## Architecture
+
+```
+                  +----------------+
+   yfinance ----> |                | ----> price/momentum/risk/liquidity (34)
+                  |  Universe +    |
+   Alpha Vantage  |  Feature       | ----> value/quality/growth (25, subset)
+   (cached)  ---> |  Pipeline      |
+                  |                | ----> news + insider (11, subset)
+                  +-------+--------+
+                          |
+                          v
+                +---------+----------+
+                |  Purged K-fold CV  |
+                |  (Lopez de Prado)  |
+                +---------+----------+
+                          |
+              +-----------+-----------+
+              |                       |
+              v                       v
+       +-------------+        +---------------+
+       |  LightGBM   |        |  Transformer  |
+       |  LambdaRank |        |  (listwise)   |
+       +------+------+        +-------+-------+
+              \                       /
+               +---------+-----------+
+                         |
+                         v
+                +--------+---------+
+                |  CVXPY long-short |
+                |  dollar/sector/   |
+                |  beta neutral     |
+                +--------+----------+
+                         |
+                         v
+                +--------+----------+
+                |  Backtest +       |
+                |  Tearsheet        |
+                +-------------------+
 ```
 
 ## Bias corrections
