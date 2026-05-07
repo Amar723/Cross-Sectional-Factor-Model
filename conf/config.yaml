@@ -30,7 +30,7 @@ data:
   duckdb_path: data/csfm.duckdb
 
 alpha_vantage:
-  api_key_env: 594DS3WOTHBRKZLL
+  api_key_env: ALPHAVANTAGE_API_KEY
   base_url: https://www.alphavantage.co/query
   # Tier-aware throttle. Free tier defaults shown.
   requests_per_minute: 5
