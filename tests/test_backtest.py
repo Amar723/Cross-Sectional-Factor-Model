@@ -1,0 +1,85 @@
+"""Backtest engine and cost model unit tests."""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+
+from csfm.portfolio.backtest import (
+    _decile_weights,
+    _resolve_rebalance_dates,
+    _summarise,
+)
+from csfm.portfolio.costs import apply_costs, corwin_schultz_spread_bps
+
+
+def test_decile_weights_dollar_neutral():
+    rng = np.random.default_rng(0)
+    scores = pd.Series(rng.standard_normal(50), index=[f"S{i:02d}" for i in range(50)])
+    w = _decile_weights(scores, long_q=0.9, short_q=0.1, gross=2.0, per_name_max=0.5)
+    assert abs(w.sum()) < 1e-9
+    assert abs(w.abs().sum() - 2.0) < 1e-9
+
+
+def test_decile_weights_respects_per_name_cap():
+    rng = np.random.default_rng(0)
+    scores = pd.Series(rng.standard_normal(20), index=[f"S{i:02d}" for i in range(20)])
+    w = _decile_weights(scores, long_q=0.8, short_q=0.2, gross=2.0, per_name_max=0.10)
+    assert w.abs().max() <= 0.10 + 1e-9
+
+
+def test_resolve_rebalance_dates_within_calendar():
+    dates = pd.bdate_range("2024-01-02", "2024-04-30")
+    prices = pd.DataFrame({"date": dates, "symbol": "AAA"})
+    rebals = _resolve_rebalance_dates(prices, "W-MON")
+    assert (rebals >= dates.min()).all()
+    assert (rebals <= dates.max()).all()
+    assert len(rebals) > 5
+
+
+def test_summarise_handles_empty():
+    out = _summarise(pd.DataFrame())
+    assert np.isnan(out["sharpe"])
+
+
+def test_summarise_positive_pnl_yields_positive_sharpe():
+    rng = np.random.default_rng(0)
+    pnl = pd.DataFrame(
+        {"net_pnl": 0.005 + 0.005 * rng.standard_normal(60), "turnover": 0.5},
+        index=pd.bdate_range("2024-01-02", periods=60),
+    )
+    out = _summarise(pnl, freq_days=5)
+    assert out["sharpe"] > 0
+    assert out["ann_return"] > 0
+
+
+def test_apply_costs_zero_when_no_change(tmp_settings):
+    w = pd.Series([0.1, -0.1], index=["A", "B"])
+    cost = apply_costs(tmp_settings, w, w, None)
+    assert cost == 0.0
+
+
+def test_apply_costs_positive_when_trading(tmp_settings):
+    prev = pd.Series([0.0, 0.0], index=["A", "B"])
+    new = pd.Series([0.1, -0.1], index=["A", "B"])
+    cost = apply_costs(tmp_settings, prev, new, None)
+    assert cost > 0
+
+
+def test_corwin_schultz_returns_at_least_floor():
+    high = pd.Series([100.5, 101.0])
+    low = pd.Series([99.5, 100.0])
+    prev_high = pd.Series([100.2, 100.8])
+    prev_low = pd.Series([99.8, 99.9])
+    out = corwin_schultz_spread_bps(high, low, prev_high, prev_low, floor_bps=2.0)
+    assert (out >= 2.0).all()
+    assert (out > 0).all()
+
+
+def test_corwin_schultz_handles_degenerate_input():
+    high = pd.Series([100.0, 100.0])
+    low = pd.Series([100.0, 100.0])
+    prev_high = pd.Series([100.0, 100.0])
+    prev_low = pd.Series([100.0, 100.0])
+    out = corwin_schultz_spread_bps(high, low, prev_high, prev_low, floor_bps=2.0)
+    assert (out >= 2.0).all()

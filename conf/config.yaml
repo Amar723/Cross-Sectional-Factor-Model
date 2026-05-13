@@ -1,0 +1,120 @@
+# Cross-Sectional Factor Model — main configuration
+# Override any field via env vars: CSFM_<SECTION>__<KEY> (double underscore for nesting)
+
+universe:
+  name: russell3000
+  start_date: "2009-01-01"   # extra year of buffer for 252d rolling features
+  end_date: "2025-12-31"
+  benchmark_symbol: SPY
+  rebalance_freq: W-MON       # weekly rebalance, Monday
+  subset_top_n_by_adv: 300    # AV-curated subset for fundamentals/news/insider
+  subset_lookback_days: 60    # ADV computation window
+  subset_refresh_freq: Q       # quarterly subset refresh
+  min_price_usd: 5.0           # microcap filter
+  min_adv_usd: 1_000_000       # liquidity filter
+
+splits:
+  train_start: "2010-01-01"
+  train_end: "2020-12-31"
+  test_start: "2021-01-01"
+  test_end: "2025-12-31"
+
+data:
+  root_dir: data
+  cache_dir: data/cache
+  prices_dir: data/prices
+  fundamentals_dir: data/fundamentals
+  news_dir: data/news
+  insider_dir: data/insider
+  features_dir: data/features
+  duckdb_path: data/csfm.duckdb
+
+alpha_vantage:
+  api_key_env: 594DS3WOTHBRKZLL
+  base_url: https://www.alphavantage.co/query
+  # Tier-aware throttle. Free tier defaults shown.
+  requests_per_minute: 5
+  requests_per_day: 25
+  retry_attempts: 5
+  retry_backoff_seconds: 2.0
+  cache_ttl_days: 30          # re-pull endpoints older than this
+
+yfinance:
+  batch_size: 100
+  threads: 8
+  retries: 3
+
+factors:
+  winsorize_pct: [0.01, 0.99]
+  zscore_per_date: true
+  sector_neutralize: true
+  mcap_neutralize: true
+  fillna_neutral: true        # impute to 0 after z-scoring
+  fundamental_publication_lag_days: 90
+
+cv:
+  n_splits: 5
+  embargo_pct: 0.01
+  purge_horizon_days: 5
+
+label:
+  forward_horizon_days: 5      # 5-day forward return = 1 week
+  cross_sectional_demean: true
+  winsorize_pct: [0.01, 0.99]
+
+models:
+  lgbm:
+    objective: lambdarank
+    n_estimators: 1000
+    learning_rate: 0.05
+    num_leaves: 63
+    min_child_samples: 100
+    feature_fraction: 0.8
+    bagging_fraction: 0.8
+    bagging_freq: 5
+    lambda_l2: 1.0
+    early_stopping_rounds: 50
+    eval_at: [50]
+    n_jobs: -1
+    seed: 42
+  optuna:
+    n_trials: 30
+    timeout_seconds: 1800
+  tft:
+    enabled: false             # turn on once torch is installed
+    lookback_days: 60
+    hidden_size: 64
+    num_heads: 4
+    dropout: 0.1
+    learning_rate: 0.001
+    max_epochs: 30
+    batch_size: 1024
+    num_workers: 4
+  ensemble:
+    weights:
+      lgbm: 0.6
+      tft: 0.4
+
+portfolio:
+  long_quantile: 0.9
+  short_quantile: 0.1
+  gross_leverage: 2.0          # |long| + |short| = 2x
+  per_name_max_weight: 0.015   # 1.5%
+  sector_neutral: true
+  beta_neutral: true
+  turnover_penalty: 0.0010     # lambda_tc on |w - w_prev|_1
+
+costs:
+  fixed_bps: 5.0
+  half_spread_floor_bps: 2.0   # if Corwin-Schultz fails
+  impact_coefficient: 0.10     # cost = c * sqrt(participation)
+  short_borrow_bps: 50.0
+
+reporting:
+  output_dir: reports
+  benchmark: SPY
+  risk_free_rate: 0.02
+
+logging:
+  level: INFO
+  format: "[%(asctime)s] %(levelname)s %(name)s :: %(message)s"

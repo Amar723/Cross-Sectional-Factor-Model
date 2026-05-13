@@ -1,0 +1,87 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual envs
+.venv/
+venv/
+env/
+ENV/
+.python-version
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+
+# Jupyter
+.ipynb_checkpoints/
+*.ipynb_checkpoints
+
+# Testing / coverage
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+.hypothesis/
+.cache
+.mypy_cache/
+.ruff_cache/
+coverage.xml
+*.cover
+
+# Project-specific data and outputs
+data/
+!data/.gitkeep
+reports/
+!reports/.gitkeep
+runs/
+*.parquet
+*.duckdb
+*.duckdb.wal
+*.sqlite
+*.db
+
+# Secrets
+.env
+.env.*
+!.env.example
+secrets.yaml
+
+# Logs
+*.log
+logs/
+
+# Models
+*.pt
+*.pth
+*.onnx
+*.bin
+checkpoints/
+
+# OS
+Thumbs.db
