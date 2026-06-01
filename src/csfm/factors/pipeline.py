@@ -123,6 +123,8 @@ def build_features(s: Settings, groups: list[str] | None = None) -> int:
     prices = load_prices(s)
     if prices.empty:
         raise RuntimeError("No prices in store -- run `csfm ingest prices` first.")
+    prices = prices.copy()
+    prices["symbol"] = prices["symbol"].astype(str)
     log.info("Loaded prices: %d rows, %d symbols", len(prices), prices["symbol"].nunique())
 
     universe = build_universe(s, refresh=False)
@@ -158,9 +160,12 @@ def build_features(s: Settings, groups: list[str] | None = None) -> int:
 
     # Attach sector + log_mcap for neutralisation.
     factors = factors.reset_index()
+    factors["symbol"] = factors["symbol"].astype(str)
     factors["sector"] = factors["symbol"].map(sectors).fillna("Unknown")
     log_mcap = _log_mcap(s)
     if not log_mcap.empty:
+        log_mcap = log_mcap.copy()
+        log_mcap["symbol"] = log_mcap["symbol"].astype(str)
         factors = factors.merge(log_mcap, on=["date", "symbol"], how="left")
     else:
         factors["log_mcap"] = np.nan
@@ -196,6 +201,7 @@ def load_features(s: Settings) -> pd.DataFrame:
     if df.empty:
         return df
     df["date"] = pd.to_datetime(df["date"])
+    df["symbol"] = df["symbol"].astype(str)
     return df.set_index(["date", "symbol"]).sort_index()
 
 
@@ -241,6 +247,8 @@ def _log_mcap(s: Settings) -> pd.DataFrame:
     ov = read_parquet_dataset(base)
     if ov.empty or "SharesOutstanding" not in ov.columns:
         return pd.DataFrame(columns=["date", "symbol", "log_mcap"])
+    ov = ov.copy()
+    ov["symbol"] = ov["symbol"].astype(str)
     shares = (
         ov.drop_duplicates("symbol", keep="last")
         .set_index("symbol")["SharesOutstanding"]
@@ -250,6 +258,7 @@ def _log_mcap(s: Settings) -> pd.DataFrame:
     if prices.empty:
         return pd.DataFrame(columns=["date", "symbol", "log_mcap"])
     prices = prices.copy()
+    prices["symbol"] = prices["symbol"].astype(str)
     prices["shares"] = prices["symbol"].map(shares)
     prices["log_mcap"] = np.log(prices["close"] * prices["shares"].clip(lower=1.0))
     return prices[["date", "symbol", "log_mcap"]]

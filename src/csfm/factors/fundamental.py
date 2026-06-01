@@ -56,11 +56,26 @@ def _safe_div(a: pd.Series, b: pd.Series) -> pd.Series:
     return a / b.replace(0, np.nan)
 
 
+def _coerce_symbol_str(df: pd.DataFrame) -> pd.DataFrame:
+    """Normalize symbol join keys from parquet-loaded categoricals to strings."""
+    if "symbol" not in df.columns:
+        return df
+    out = df.copy()
+    out["symbol"] = out["symbol"].astype(str)
+    return out
+
+
+def _coerce_datetime_ns(s: pd.Series) -> pd.Series:
+    """Normalize parquet-loaded timestamp precisions before joining."""
+    return pd.to_datetime(s, errors="coerce").astype("datetime64[ns]")
+
+
 def _quarterly_long(stmt_df: pd.DataFrame, name: str) -> pd.DataFrame:
     """Pivot the AV statement frame to ``(symbol, fiscalDateEnding) -> {col: value}``."""
     if stmt_df.empty:
         return pd.DataFrame()
-    q = stmt_df[stmt_df["frequency"] == "quarterly"].copy()
+    q = _coerce_symbol_str(stmt_df)
+    q = q[q["frequency"] == "quarterly"].copy()
     if q.empty:
         return pd.DataFrame()
     q["fiscalDateEnding"] = pd.to_datetime(q["fiscalDateEnding"], errors="coerce")
@@ -107,6 +122,13 @@ def compute_fundamental_factors(
     becomes available exactly ``publication_lag_days`` after period end and
     persists until the next quarter publishes.
     """
+    prices = _coerce_symbol_str(prices)
+    overview = _coerce_symbol_str(overview)
+    income = _coerce_symbol_str(income)
+    balance = _coerce_symbol_str(balance)
+    cashflow = _coerce_symbol_str(cashflow)
+    earnings = _coerce_symbol_str(earnings)
+
     if income.empty or balance.empty:
         return _empty(prices)
 
@@ -274,15 +296,19 @@ def _expand_to_daily(
     prices: pd.DataFrame, fundamentals: pd.DataFrame, factor_cols: list[str]
 ) -> pd.DataFrame:
     """As-of join the latest available fundamentals onto each (date, symbol)."""
+    prices = _coerce_symbol_str(prices)
+    fundamentals = _coerce_symbol_str(fundamentals)
     idx = (
         prices[["date", "symbol"]]
         .drop_duplicates()
-        .sort_values(["symbol", "date"])
+        .sort_values(["date", "symbol"])
         .reset_index(drop=True)
     )
+    idx["date"] = _coerce_datetime_ns(idx["date"])
     if fundamentals.empty:
         return idx.set_index(["date", "symbol"])[[]].reindex(columns=factor_cols, fill_value=np.nan)
-    fundamentals = fundamentals.sort_values(["symbol", "available_from"])
+    fundamentals["available_from"] = _coerce_datetime_ns(fundamentals["available_from"])
+    fundamentals = fundamentals.sort_values(["available_from", "symbol"])
     out = pd.merge_asof(
         idx,
         fundamentals,

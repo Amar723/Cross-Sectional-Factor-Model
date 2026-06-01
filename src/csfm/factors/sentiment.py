@@ -27,6 +27,15 @@ SENTIMENT_FACTORS = [
 ]
 
 
+def _coerce_symbol_str(df: pd.DataFrame) -> pd.DataFrame:
+    """Normalize symbol join keys from parquet-loaded categoricals to strings."""
+    if "symbol" not in df.columns:
+        return df
+    out = df.copy()
+    out["symbol"] = out["symbol"].astype(str)
+    return out
+
+
 # ---------------------------------------------------------------------------
 # news
 # ---------------------------------------------------------------------------
@@ -36,7 +45,7 @@ def _news_to_daily(news: pd.DataFrame) -> pd.DataFrame:
     """Aggregate raw news frame to one row per ``(date, symbol)``."""
     if news.empty:
         return pd.DataFrame(columns=["date", "symbol", "n", "score_mean", "score_w", "score_std"])
-    df = news.copy()
+    df = _coerce_symbol_str(news)
     df["date"] = (
         pd.to_datetime(df["time_published"], errors="coerce", utc=True)
         .dt.tz_convert(None)
@@ -57,6 +66,7 @@ def _news_to_daily(news: pd.DataFrame) -> pd.DataFrame:
 
 
 def compute_news_factors(news: pd.DataFrame, prices: pd.DataFrame) -> pd.DataFrame:
+    prices = _coerce_symbol_str(prices)
     daily = _news_to_daily(news)
     base = (
         prices[["date", "symbol"]]
@@ -102,6 +112,7 @@ def compute_news_factors(news: pd.DataFrame, prices: pd.DataFrame) -> pd.DataFra
 
 
 def compute_insider_factors(insider: pd.DataFrame, prices: pd.DataFrame) -> pd.DataFrame:
+    prices = _coerce_symbol_str(prices)
     cols = [
         "insider_net_buy_30d",
         "insider_net_buy_90d",
@@ -118,7 +129,7 @@ def compute_insider_factors(insider: pd.DataFrame, prices: pd.DataFrame) -> pd.D
     if insider.empty:
         return base.set_index(["date", "symbol"]).reindex(columns=cols, fill_value=np.nan)
 
-    df = insider.copy()
+    df = _coerce_symbol_str(insider)
     df["date"] = pd.to_datetime(df["transaction_date"], errors="coerce").dt.normalize()
     df = df.dropna(subset=["date"])
     sign = df["acquisition_or_disposal"].map({"A": 1.0, "D": -1.0}).fillna(0.0)
