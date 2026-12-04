@@ -1,0 +1,107 @@
+# Fund rules (pre-registered)
+
+Written and committed on 2026-12-05, **before** any backtest under these rules was run.
+The 2021-2026 test period may not be used to tune them. Any rule changed after results
+are seen is logged at the bottom with the reason and the result before the change.
+
+The mandate imitates the Datt Capital Small Companies Fund. Numbers marked *assumption*
+are ours, not Datt's.
+
+## Mandate
+
+| Item | Rule |
+|---|---|
+| Universe | ASX listed companies outside the top 100 by market cap, point in time (`csfm universe build`) |
+| Fund size | A$50m, held constant for liquidity and cost purposes (*assumption*) |
+| Holdings | 15 to 25 names |
+| Review | Monthly, first trading day of the month |
+| Trading | Decided on the review day's close; traded at the **next** trading day's close |
+| Model target | 12-month (252 trading day) forward return; walk-forward refit each year from 2018 |
+| Test period | January 2021 to November 2026 |
+
+## Selection
+
+- Rank eligible stocks on the **average of the last 3 monthly scores**.
+- **Buy** a stock when it ranks in the top 20.
+- **Sell** a holding when it ranks below 50, or stops being eligible.
+- If more than 25 names qualify to be held, sell the lowest ranked.
+
+## Weights
+
+- 90% invested, **10% cash** target earning the RBA cash rate. Cash may drift between 5% and 15%.
+- Equal weight across holdings, unless the best-ideas test passes (below), in which case:
+  top 5 at 8% each, next 10 at 3.5% each, the rest share what is left (about 2.1% each).
+- **Best-ideas test:** over the test period, the model's top 5 must beat its ranks 6 to 20
+  (monthly holding-period returns) with a t-stat above 1.5. Decided once, by this rule.
+
+## Hard limits
+
+| Risk | Limit |
+|---|---|
+| Single position | at most 8% when bought; trimmed back to target if it drifts above 10% |
+| Sector | at most 50% of the fund in one GICS sector |
+| Liquidity | no position larger than 10 trading days at 20% of its 60-day median daily value traded |
+| Explorers (if included) | pre-revenue miners and biotechs at most 3% each and 40% in total |
+
+When a limit stops a stock reaching its target weight, the shortfall goes to cash up to
+the 15% ceiling; beyond that it is shared across the other holdings pro rata, within their limits.
+
+## Drift
+
+Weights move with prices between reviews. At a review, a holding is traded only if it enters,
+exits, is more than 1.5 percentage points from its target, or breaks a hard limit.
+
+## Stop-loss (review trigger)
+
+A holding that is down 25% or more from its average cost, or 20% or more behind the
+benchmark over the last 3 months, is re-checked at the review: sold if its rank is below 30,
+kept otherwise. Every trigger is logged with what happened next.
+
+## Explorers
+
+Run the fund with pre-revenue miners and biotechs excluded and included. Include them only if
+the included run is **no worse after costs and fees** and its average sector mix over the final
+12 months is **closer to Datt's** (October 2026 report: Materials 44.8%, Financials 12.3%,
+Health Care 10.7%, Information Technology 3.5%, Real Estate 3.1%, Consumer Discretionary 2.1%,
+cash 23.4%), measured as the sum of absolute differences in sector weights.
+
+## Costs
+
+| Cost | Rule |
+|---|---|
+| Brokerage | 10 bps of value traded |
+| Spread | half the 20-day Corwin-Schultz spread estimate, at least 20 bps |
+| Impact | 0.5 x daily volatility (60-day) x sqrt(share of daily volume) |
+| Execution | trades split over up to 10 days at no more than 20% of daily volume |
+
+A second run with all costs doubled is always reported.
+
+## Benchmark and fees
+
+- **Benchmark:** a self-built total-return Small Ordinaries proxy: companies ranked about 101 to 300
+  by market cap each month, weighted by market cap, dividend-adjusted, delistings included.
+  (EODHD has only the price index, AXSO, which is used as a cross-check.)
+- **Fees (Datt Class A):** 1.54% a year management, accrued monthly; 20.5% of outperformance over
+  the benchmark, settled once a year (30 June) above a high-water mark. Results are always shown
+  **before and after fees**.
+
+## Pass or fail
+
+Over January 2021 to November 2026, after costs and fees:
+
+1. The fund's compound annual return beats the benchmark's, and
+2. every rolling 3-year (36-month) return of the fund is positive.
+
+Also reported: growth of $10,000, worst drawdown, longest time below a previous peak,
+rolling 3-year returns against the benchmark, and the t-stat of monthly excess returns.
+A fail is reported as a fail.
+
+## Reported, not constrained
+
+Beta, size, value, momentum and volatility exposures; sector weights; concentration
+(top 5 weight, effective number of names); liquidity (share of the fund saleable in 1, 5, 10
+and 20 days); turnover and costs; stop-loss triggers.
+
+## Change log
+
+None yet.
