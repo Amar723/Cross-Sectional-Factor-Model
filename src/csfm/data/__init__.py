@@ -1,1 +1,1 @@
-"""Data ingestion: yfinance, Alpha Vantage, universe, parquet+duckdb store."""
+"""Data: ASX ingestion (EODHD / vendor CSVs), universe, parquet+duckdb store."""

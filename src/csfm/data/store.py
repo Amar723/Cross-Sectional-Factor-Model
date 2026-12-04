@@ -1,6 +1,6 @@
 """Parquet + DuckDB store.
 
-Hive-partitioned parquet for prices/fundamentals/news/insider; a single
+Hive-partitioned parquet for prices/fundamentals; a single
 DuckDB connection exposed for cross-sectional SQL queries. All paths come
 from :class:`csfm.config.Settings`.
 """
@@ -34,8 +34,6 @@ def ensure_dirs(s: Settings) -> None:
         s.data.cache_dir,
         s.data.prices_dir,
         s.data.fundamentals_dir,
-        s.data.news_dir,
-        s.data.insider_dir,
         s.data.features_dir,
     ):
         Path(p).mkdir(parents=True, exist_ok=True)
@@ -112,8 +110,6 @@ def _register_parquet_views(con: duckdb.DuckDBPyConnection, s: Settings) -> None
     mapping = {
         "v_prices": s.data.prices_dir,
         "v_fundamentals": s.data.fundamentals_dir,
-        "v_news": s.data.news_dir,
-        "v_insider": s.data.insider_dir,
         "v_features": s.data.features_dir,
     }
     for view, path in mapping.items():
@@ -134,3 +130,26 @@ def query(s: Settings, sql: str) -> pd.DataFrame:
     """One-shot read-only DuckDB query."""
     with duckdb_conn(s, read_only=False) as con:
         return con.execute(sql).df()
+
+
+def load_prices(
+    s: Settings,
+    symbols: list[str] | None = None,
+    start: str | None = None,
+    end: str | None = None,
+) -> pd.DataFrame:
+    """Read OHLCV back from the parquet store."""
+    filters: list[tuple[str, str, object]] = []
+    if symbols:
+        filters.append(("symbol", "in", list(symbols)))
+    prices = read_parquet_dataset(s.data.prices_dir, filters=filters or None)
+    if prices.empty:
+        return prices
+    if start:
+        prices = prices[prices["date"] >= pd.Timestamp(start)]
+    if end:
+        prices = prices[prices["date"] <= pd.Timestamp(end)]
+    prices = prices.sort_values(["symbol", "date"]).reset_index(drop=True)
+    if "adj_close" not in prices.columns:
+        prices["adj_close"] = prices["close"]
+    return prices

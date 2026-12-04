@@ -2,7 +2,7 @@
 
 Reads ``conf/config.yaml`` (or a path passed in) and exposes an immutable
 ``Settings`` object. Environment variables prefixed ``CSFM_`` override values
-using ``__`` as the section separator (e.g. ``CSFM_ALPHA_VANTAGE__REQUESTS_PER_DAY=75``).
+using ``__`` as the section separator (e.g. ``CSFM_EODHD__RETRY_ATTEMPTS=6``).
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from typing import Any
 
 import yaml
 from pydantic import BaseModel, Field, field_validator
+from pydantic.fields import FieldInfo
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -25,17 +26,135 @@ def _project_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
+def _env_or_dotenv(name: str) -> str | None:
+    """A key from the process environment, else from ``.env`` in the project root.
+
+    Keys stay out of YAML and out of chat: put ``NAME=value`` in ``.env`` (git-ignored).
+    The process environment wins, so ``export NAME=...`` still overrides the file.
+    """
+    value = os.environ.get(name)
+    if value:
+        return value
+    path = _project_root() / ".env"
+    if not path.is_file():
+        return None
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, val = line.partition("=")
+        if key.strip().removeprefix("export ").strip() == name:
+            return val.strip().strip("\"'") or None
+    return None
+
+
+class PitUniverseCfg(BaseModel):
+    """Point-in-time investable-universe rules .
+
+    Every number is in AUD. The liquidity and size floors are *derived* from
+    ``position_size`` so the reasoning stays attached to the numbers; see
+    ``docs/asx_universe.md``. ``position_size`` is an ASSUMPTION, not a Datt
+    Capital figure -- change it to whatever the intended per-name position is.
+    """
+
+    # "Outside the S&P/ASX 100", approximated by market-cap rank because
+    # historical index membership is not free. A name already excluded stays
+    # excluded until it falls ``index_rank_buffer`` places past the cut-off
+    # (hysteresis, so names near rank 100 don't flip in and out weekly).
+    exclude_top_n_by_mcap: int = 100
+    index_rank_buffer: int = 10
+
+    position_size: float = 2_000_000.0  # AUD per name (ASSUMED)
+    max_position_pct_of_mcap: float = 0.02  # own at most 2% of a company
+    max_participation: float = 0.15  # share of median daily value we may be
+    max_days_to_build: int = 10  # trading days allowed to build the position
+    # None -> derive from the three rules above; a number overrides them.
+    min_mcap_override: float | None = None
+    min_adv_override: float | None = None
+
+    min_price: float = 0.50  # ASX tick is 0.5c above 10c: >=1% of price at 50c
+    min_listing_days: int = 120  # trading days of history before a name is eligible
+    adv_lookback_days: int = 60
+    min_traded_days_frac: float = 0.8  # share of lookback days with volume > 0
+    max_days_since_trade: int = 5  # stale / suspended names are not tradeable
+    min_eligible_names: int = 60  # warn when a rebalance date has fewer
+
+    # Pre-revenue resources and biotech names are flagged on every row. With
+    # the switch on they are also excluded; with it off they stay in the
+    # universe and the flags let you model them separately.
+    exclude_pre_revenue_resources_biotech: bool = True
+    pre_revenue_threshold: float = 1_000_000.0  # TTM revenue (AUD) below this
+    # A name is "resources" / "biotech" when its sector is listed here or its
+    # industry text contains a keyword. Both are deliberately broad: the
+    # pre-revenue test below is what narrows them to explorers and developers.
+    resource_sectors: list[str] = Field(
+        default_factory=lambda: ["materials", "energy", "basic materials"]
+    )
+    resource_keywords: list[str] = Field(
+        default_factory=lambda: [
+            "metals",
+            "mining",
+            "gold",
+            "silver",
+            "copper",
+            "steel",
+            "aluminum",
+            "aluminium",
+            "uranium",
+            "coal",
+            "oil",
+            "gas",
+            "precious",
+            "lithium",
+        ]
+    )
+    biotech_sectors: list[str] = Field(default_factory=lambda: ["health care", "healthcare"])
+    biotech_keywords: list[str] = Field(
+        default_factory=lambda: ["biotech", "pharmaceutical", "life sciences", "medical device"]
+    )
+    # Security types dropped before ranking (matched case-insensitively).
+    exclude_security_types: list[str] = Field(
+        default_factory=lambda: [
+            "etf",
+            "fund",
+            "preferred",
+            "warrant",
+            "right",
+            "unit trust",
+            "bond",
+            "note",
+        ]
+    )
+    apply_to_features: bool = True  # restrict the factor cross-section to eligible names
+
+    @property
+    def min_mcap(self) -> float:
+        if self.min_mcap_override is not None:
+            return self.min_mcap_override
+        return self.position_size / self.max_position_pct_of_mcap
+
+    @property
+    def min_adv(self) -> float:
+        if self.min_adv_override is not None:
+            return self.min_adv_override
+        return self.position_size / (self.max_participation * self.max_days_to_build)
+
+
 class UniverseCfg(BaseModel):
-    name: str = "russell3000"
+    name: str = "asx_ex_asx100"
+    currency: str = "AUD"
     start_date: str = "2009-01-01"
-    end_date: str = "2025-12-31"
-    benchmark_symbol: str = "SPY"
+    end_date: str = "2026-11-30"
+    benchmark_symbol: str = "XSO"
     rebalance_freq: str = "W-MON"
-    subset_top_n_by_adv: int = 300
-    subset_lookback_days: int = 60
-    subset_refresh_freq: str = "Q"
-    min_price_usd: float = 5.0
-    min_adv_usd: float = 1_000_000.0
+    pit: PitUniverseCfg = Field(default_factory=PitUniverseCfg)
+    # QSM-2 spot check: at least ``delisting_spot_check_min`` of these codes must
+    # exist in the price store and stop trading before the end of the data.
+    # Codes are from memory, so confirm them against your vendor.
+    delisting_spot_check: list[str] = Field(
+        default_factory=lambda: ["DSH", "ARI", "VAH", "HSO", "SRX", "AIO", "FXJ"]
+    )
+    delisting_spot_check_min: int = 5
 
 
 class SplitsCfg(BaseModel):
@@ -50,34 +169,37 @@ class DataCfg(BaseModel):
     cache_dir: str = "data/cache"
     prices_dir: str = "data/prices"
     fundamentals_dir: str = "data/fundamentals"
-    news_dir: str = "data/news"
-    insider_dir: str = "data/insider"
     features_dir: str = "data/features"
     duckdb_path: str = "data/csfm.duckdb"
+    security_master_path: str = "data/security_master.parquet"
+    audit_path: str = "data/audit_asx.json"
+    universe_counts_path: str = "data/universe_pit_counts.csv"
 
     def resolve(self, root: Path) -> DataCfg:
         """Make all paths absolute relative to project root."""
         return DataCfg(**{k: str((root / v).resolve()) for k, v in self.model_dump().items()})
 
 
-class AlphaVantageCfg(BaseModel):
-    api_key_env: str = "ALPHAVANTAGE_API_KEY"
-    base_url: str = "https://www.alphavantage.co/query"
-    requests_per_minute: int = 5
-    requests_per_day: int = 25
-    retry_attempts: int = 5
+class EodhdCfg(BaseModel):
+    """EODHD (eodhd.com) adapter settings for ASX data.
+
+    ``AU`` is the ASX code (tickers like ``BHP.AU``), confirmed by a live call
+    on 2026-12-03. ``AXSO.INDX`` is the S&P/ASX Small Ordinaries on EODHD.
+    """
+
+    api_key_env: str = "EODHD_API_KEY"
+    base_url: str = "https://eodhd.com/api"
+    exchange_code: str = "AU"
+    benchmark_code: str = "AXSO.INDX"
+    min_interval_seconds: float = 0.05
+    retry_attempts: int = 4
     retry_backoff_seconds: float = 2.0
     cache_ttl_days: int = 30
+    timeout_seconds: float = 60.0
 
     @property
     def api_key(self) -> str | None:
-        return os.environ.get(self.api_key_env)
-
-
-class YFinanceCfg(BaseModel):
-    batch_size: int = 100
-    threads: int = 8
-    retries: int = 3
+        return _env_or_dotenv(self.api_key_env)
 
 
 class FactorsCfg(BaseModel):
@@ -87,6 +209,16 @@ class FactorsCfg(BaseModel):
     mcap_neutralize: bool = True
     fillna_neutral: bool = True
     fundamental_publication_lag_days: int = 90
+    # Cadence of the statements fed to the fundamental factors. ASX companies
+    # report half-yearly, so the ASX config uses "semiannual" (2 periods/year).
+    statement_frequency: str = "quarterly"
+    # True: a value becomes visible on its ``reportedDate`` (+ buffer) when the
+    # data carries one. The fixed lag above is then only the fallback for
+    # rows with no report date. False: always use the fixed lag.
+    use_report_dates: bool = False
+    report_date_buffer_days: int = 1
+    # Statements not in this currency are dropped (no FX conversion yet).
+    statement_currency: str = "AUD"
 
     @field_validator("winsorize_pct", mode="before")
     @classmethod
@@ -105,6 +237,8 @@ class CVCfg(BaseModel):
 class LabelCfg(BaseModel):
     forward_horizon_days: int = 5
     cross_sectional_demean: bool = True
+    # Return added when a stock stops trading for good inside the horizon; None leaves it NaN.
+    delisting_return: float | None = None
     winsorize_pct: tuple[float, float] = (0.01, 0.99)
 
     @field_validator("winsorize_pct", mode="before")
@@ -205,7 +339,7 @@ class _YamlSettingsSource(PydanticBaseSettingsSource):
             with path.open() as f:
                 self._data = yaml.safe_load(f) or {}
 
-    def get_field_value(self, field, field_name: str) -> tuple[Any, str, bool]:  # type: ignore[override]
+    def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
         if field_name in self._data:
             return self._data[field_name], field_name, False
         return None, field_name, False
@@ -224,8 +358,7 @@ class Settings(BaseSettings):
     universe: UniverseCfg = Field(default_factory=UniverseCfg)
     splits: SplitsCfg = Field(default_factory=SplitsCfg)
     data: DataCfg = Field(default_factory=DataCfg)
-    alpha_vantage: AlphaVantageCfg = Field(default_factory=AlphaVantageCfg)
-    yfinance: YFinanceCfg = Field(default_factory=YFinanceCfg)
+    eodhd: EodhdCfg = Field(default_factory=EodhdCfg)
     factors: FactorsCfg = Field(default_factory=FactorsCfg)
     cv: CVCfg = Field(default_factory=CVCfg)
     label: LabelCfg = Field(default_factory=LabelCfg)

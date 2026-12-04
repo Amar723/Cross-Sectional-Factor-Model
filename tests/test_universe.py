@@ -4,41 +4,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from csfm.data.universe import _replay_sp500_membership, expand_to_daily
-
-
-def test_replay_membership_handles_no_changes():
-    current = pd.DataFrame(
-        {
-            "symbol": ["A", "B"],
-            "name": ["a", "b"],
-            "sector": ["Tech", "Health"],
-            "industry": ["", ""],
-        }
-    )
-    changes = pd.DataFrame(columns=["date", "action", "symbol"])
-    out = _replay_sp500_membership(
-        current, changes, pd.Timestamp("2010-01-01"), pd.Timestamp("2025-12-31")
-    )
-    assert set(out["symbol"]) == {"A", "B"}
-    assert (out["start_date"] == pd.Timestamp("2010-01-01")).all()
-
-
-def test_replay_membership_with_add_remove():
-    current = pd.DataFrame({"symbol": ["A"], "name": ["a"], "sector": ["Tech"], "industry": [""]})
-    changes = pd.DataFrame(
-        [
-            {"date": pd.Timestamp("2015-01-01"), "action": "add", "symbol": "A"},
-            {"date": pd.Timestamp("2014-12-31"), "action": "remove", "symbol": "B"},
-            {"date": pd.Timestamp("2010-06-01"), "action": "add", "symbol": "B"},
-        ]
-    )
-    out = _replay_sp500_membership(
-        current, changes, pd.Timestamp("2010-01-01"), pd.Timestamp("2025-12-31")
-    )
-    a_rows = out[out["symbol"] == "A"]
-    assert len(a_rows) >= 1
-    assert (a_rows["sector"] == "Tech").all()
+from csfm.data.universe import expand_to_daily
 
 
 def test_expand_to_daily():

@@ -33,7 +33,7 @@ from .factor_selection import daily_rank_ic
 log = get_logger(__name__)
 
 if TYPE_CHECKING:  # pragma: no cover
-    import torch
+    pass
 
 
 def _require_torch() -> tuple[Any, Any, Any]:
@@ -108,7 +108,7 @@ def build_windows(
             rows_y.append(float(yt))
             rows_static.append((sec_id, mc_id))
             rows_dates.append(sub_dates[t])
-            rows_symbols.append(sym)
+            rows_symbols.append(str(sym))
 
     if not rows_X:
         return WindowedSamples(
@@ -144,8 +144,12 @@ def mcap_buckets_from_log_mcap(log_mcap: pd.Series, n_buckets: int = 10) -> pd.S
 def _build_model_classes():
     """Lazily build the LightningModule + Dataset classes."""
     torch, nn, pl = _require_torch()
+    # torch is imported lazily, so its classes are runtime values: bind them to Any-typed names
+    module_base: Any = nn.Module
+    lightning_base: Any = pl.LightningModule
+    dataset_base: Any = torch.utils.data.Dataset
 
-    class _ListNetLoss(nn.Module):
+    class _ListNetLoss(module_base):
         """Listwise softmax cross-entropy ranking loss (ListNet).
 
         For each unique group (= date), we compute
@@ -156,10 +160,10 @@ def _build_model_classes():
 
         def forward(
             self,
-            scores: torch.Tensor,
-            labels: torch.Tensor,
-            group_ids: torch.Tensor,
-        ) -> torch.Tensor:
+            scores: Any,
+            labels: Any,
+            group_ids: Any,
+        ) -> Any:
             unique = torch.unique(group_ids)
             total = scores.sum() * 0.0  # gradient-attached zero
             count = 0
@@ -177,7 +181,7 @@ def _build_model_classes():
                 return total
             return total / count
 
-    class _TransformerRanker(pl.LightningModule):
+    class _TransformerRanker(lightning_base):
         def __init__(
             self,
             n_features: int,
@@ -210,7 +214,7 @@ def _build_model_classes():
             )
             self.loss_fn = _ListNetLoss()
 
-        def forward(self, x: torch.Tensor, static: torch.Tensor) -> torch.Tensor:
+        def forward(self, x: Any, static: Any) -> Any:
             h = self.input_proj(x)
             h = self.encoder(h)
             pooled = h.mean(dim=1)
@@ -237,13 +241,13 @@ def _build_model_classes():
         def configure_optimizers(self):
             return torch.optim.AdamW(self.parameters(), lr=self.hparams.learning_rate)
 
-    class _PerDateBatchDataset(torch.utils.data.Dataset):
+    class _PerDateBatchDataset(dataset_base):
         """One example per cross-section date: list of all symbols on that date."""
 
         def __init__(self, ws: WindowedSamples) -> None:
             self.ws = ws
             self.dates_unique, self.start = np.unique(ws.dates, return_index=True)
-            self.start = [*self.start.tolist(), len(ws.dates)]
+            self.start = np.append(self.start, len(ws.dates))
 
         def __len__(self) -> int:
             return len(self.dates_unique)

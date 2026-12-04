@@ -19,11 +19,7 @@ dependencies = [
     "duckdb>=1.0",
     "polars>=1.0",
     # market data
-    "yfinance>=0.2.40",
     "requests>=2.31",
-    "tenacity>=8.2",
-    "lxml>=5.0",
-    "beautifulsoup4>=4.12",
     # config / cli
     "typer>=0.12",
     "pydantic>=2.6",

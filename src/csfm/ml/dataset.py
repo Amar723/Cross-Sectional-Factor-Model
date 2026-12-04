@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 
 from ..config import Settings
-from ..data.yfinance_client import load_prices
+from ..data.store import load_prices
 from ..factors.pipeline import load_features
 from ..logging_setup import get_logger
 from .labels import compute_labels
@@ -44,17 +44,20 @@ def build_dataset(s: Settings, drop_benchmark: bool = True) -> TrainingDataset:
     labels = compute_labels(s, prices)
 
     feat_cols = [c for c in feats.columns if c not in ("year", "sector", "log_mcap")]
-    df = feats[feat_cols].join(labels, how="inner").dropna(subset=["label"])
+    panel = feats[feat_cols].join(labels, how="inner").dropna(subset=["label"])
 
-    if drop_benchmark and s.universe.benchmark_symbol in df.index.get_level_values("symbol"):
-        df = df.drop(s.universe.benchmark_symbol, level="symbol")
+    if drop_benchmark and s.universe.benchmark_symbol in panel.index.get_level_values("symbol"):
+        panel = panel.drop(s.universe.benchmark_symbol, level="symbol")
 
-    df = df.sort_index(level=["date", "symbol"])
-    X = df[feat_cols].astype(float)
-    y = df["label"].astype(float)
-    dates = pd.DatetimeIndex(df.index.get_level_values("date"))
+    panel = panel.sort_index(level=["date", "symbol"])
+    X = panel[feat_cols].astype(float)
+    y = panel["label"].astype(float)
+    dates = pd.DatetimeIndex(panel.index.get_level_values("date"))
     log.info(
-        "Dataset: %d rows, %d features, %d unique dates", len(df), len(feat_cols), dates.nunique()
+        "Dataset: %d rows, %d features, %d unique dates",
+        len(panel),
+        len(feat_cols),
+        dates.nunique(),
     )
     return TrainingDataset(X=X, y=y, dates=dates, feature_cols=feat_cols)
 
@@ -80,8 +83,8 @@ def split_train_test(
     test_end: str,
 ) -> tuple[TrainingDataset, TrainingDataset]:
     """Sub-select train and test windows by date."""
-    train_mask = (ds.dates >= train_start) & (ds.dates <= train_end)
-    test_mask = (ds.dates >= test_start) & (ds.dates <= test_end)
+    train_mask = (ds.dates >= pd.Timestamp(train_start)) & (ds.dates <= pd.Timestamp(train_end))
+    test_mask = (ds.dates >= pd.Timestamp(test_start)) & (ds.dates <= pd.Timestamp(test_end))
 
     def slice_with_mask(mask):
         return TrainingDataset(

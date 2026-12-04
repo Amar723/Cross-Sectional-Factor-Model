@@ -18,4 +18,5 @@ def test_cli_info() -> None:
     runner = CliRunner()
     result = runner.invoke(app, ["info"])
     assert result.exit_code == 0
-    assert "russell3000" in result.stdout
+    assert "asx_ex_asx100" in result.stdout
+    assert "asx" in result.stdout and "AUD" in result.stdout

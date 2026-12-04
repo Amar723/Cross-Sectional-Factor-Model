@@ -19,7 +19,6 @@ def setup_logging(level: str | None = None) -> None:
     root.addHandler(handler)
     root.setLevel(getattr(logging, (level or cfg.level).upper(), logging.INFO))
     logging.getLogger("urllib3").setLevel(logging.WARNING)
-    logging.getLogger("yfinance").setLevel(logging.WARNING)
     logging.getLogger("matplotlib").setLevel(logging.WARNING)
 
 

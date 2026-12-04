@@ -8,6 +8,7 @@ import pandas as pd
 from csfm.portfolio.backtest import (
     _decile_weights,
     _resolve_rebalance_dates,
+    _short_borrow_cost,
     _summarise,
 )
 from csfm.portfolio.costs import apply_costs, corwin_schultz_spread_bps
@@ -66,6 +67,25 @@ def test_apply_costs_positive_when_trading(tmp_settings):
     assert cost > 0
 
 
+def test_apply_costs_volatile_thin_day_stays_sane(tmp_settings):
+    """A 4% daily range on a near-zero-volume day must not read as a 200 bps spread or blow up impact."""
+    prev = pd.Series([0.0], index=["A"])
+    new = pd.Series([0.01], index=["A"])  # trade 1% of NAV = $100k at the assumed $10M NAV
+    px = pd.DataFrame(
+        {
+            "high": [102.0],
+            "low": [98.0],
+            "close": [100.0],
+            "volume": [10.0],
+            "half_spread_bps": [5.0],
+            "adv": [5e8],
+        },
+        index=pd.Index(["A"], name="symbol"),
+    )
+    cost_bps = apply_costs(tmp_settings, prev, new, px) / 0.01 * 1e4
+    assert cost_bps < 30  # fixed 5 + 5 bps spread + ~14 bps impact on $500M ADV
+
+
 def test_corwin_schultz_returns_at_least_floor():
     high = pd.Series([100.5, 101.0])
     low = pd.Series([99.5, 100.0])
@@ -83,3 +103,14 @@ def test_corwin_schultz_handles_degenerate_input():
     prev_low = pd.Series([100.0, 100.0])
     out = corwin_schultz_spread_bps(high, low, prev_high, prev_low, floor_bps=2.0)
     assert (out >= 2.0).all()
+
+
+def test_short_borrow_is_a_cost_not_a_credit(tmp_settings):
+    w = pd.Series({"L": 0.5, "S1": -0.3, "S2": -0.2})
+    fee = _short_borrow_cost(w, tmp_settings)
+    s = tmp_settings
+    assert fee > 0
+    assert np.isclose(
+        fee, 0.5 * s.costs.short_borrow_bps / 1e4 * s.label.forward_horizon_days / 252
+    )
+    assert _short_borrow_cost(pd.Series({"L": 1.0}), tmp_settings) == 0.0

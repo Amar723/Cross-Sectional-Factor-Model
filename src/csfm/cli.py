@@ -2,11 +2,13 @@
 
 Sub-commands:
 
-* ``csfm ingest universe``      -- build the point-in-time universe
-* ``csfm ingest prices``        -- yfinance OHLCV bulk download
-* ``csfm ingest fundamentals``  -- Alpha Vantage fundamentals (subset)
-* ``csfm ingest news``          -- Alpha Vantage news sentiment (subset)
-* ``csfm ingest insider``       -- Alpha Vantage insider transactions (subset)
+* ``csfm ingest universe``      -- coverage universe (every listing + sector) from the master
+* ``csfm ingest asx-master``    -- ASX security master from EODHD
+* ``csfm ingest asx-prices``    -- ASX daily prices from EODHD (incl. delisted)
+* ``csfm ingest asx-fundamentals`` -- ASX statements with report dates from EODHD
+* ``csfm ingest asx-files``     -- import ASX prices / master / fundamentals from vendor CSVs
+* ``csfm universe build``       -- point-in-time "outside the ASX 100" eligibility
+* ``csfm data audit``           -- QSM-2 acceptance checks on the ingested ASX data
 * ``csfm features build``       -- compute the ~70 alpha factors
 * ``csfm train lgbm``           -- train LightGBM LambdaRank model
 * ``csfm train tft``            -- train Temporal Fusion Transformer
@@ -37,6 +39,10 @@ train_app = typer.Typer(help="Model training.", no_args_is_help=True)
 app.add_typer(ingest_app, name="ingest")
 app.add_typer(features_app, name="features")
 app.add_typer(train_app, name="train")
+universe_app = typer.Typer(help="Point-in-time ASX universe.", no_args_is_help=True)
+data_app = typer.Typer(help="Data quality checks.", no_args_is_help=True)
+app.add_typer(universe_app, name="universe")
+app.add_typer(data_app, name="data")
 
 console = Console()
 log = get_logger(__name__)
@@ -51,7 +57,7 @@ def _root(
         from . import config as cfg_module
 
         cfg_module.get_settings.cache_clear()
-        cfg_module.load_settings = lambda path=None, _p=config: load_settings(_p)  # type: ignore[assignment]
+        setattr(cfg_module, "load_settings", lambda path=None, _p=config: load_settings(_p))  # noqa: B010
     setup_logging(log_level)
 
 
@@ -62,13 +68,11 @@ def info() -> None:
     console.print("[bold]Cross-Sectional Factor Model[/bold]")
     console.print(f"  Project root: {s.project_root}")
     console.print(
-        f"  Universe: {s.universe.name} ({s.universe.start_date} -> {s.universe.end_date})"
+        f"  Universe: {s.universe.name} ({s.universe.currency}) "
+        f"({s.universe.start_date} -> {s.universe.end_date}), benchmark {s.universe.benchmark_symbol}"
     )
     console.print(f"  Train: {s.splits.train_start} -> {s.splits.train_end}")
     console.print(f"  Test:  {s.splits.test_start} -> {s.splits.test_end}")
-    console.print(
-        f"  AV throttle: {s.alpha_vantage.requests_per_minute}/min, {s.alpha_vantage.requests_per_day}/day"
-    )
     console.print(f"  Data dir: {s.data.root_dir}")
 
 
@@ -79,64 +83,123 @@ def info() -> None:
 
 @ingest_app.command("universe")
 def ingest_universe(
-    refresh: bool = typer.Option(False, help="Force re-download of constituent tables."),
+    refresh: bool = typer.Option(False, help="Unused; the table is always rebuilt."),
 ) -> None:
-    """Build the point-in-time Russell 3000 universe table."""
+    """Build the coverage universe table (every listing + sector) from the security master."""
     from .data.universe import build_universe
 
     s = get_settings()
-    df = build_universe(s, refresh=refresh)
-    console.print(f"[green]Universe built:[/green] {len(df):,} (date, symbol) rows")
+    listings = build_universe(s, refresh=refresh)
+    console.print(f"[green]Universe built:[/green] {len(listings):,} symbol intervals")
 
 
-@ingest_app.command("prices")
-def ingest_prices(
+@ingest_app.command("asx-master")
+def ingest_asx_master() -> None:
+    """Active + delisted ASX symbol lists from EODHD -> security master."""
+    from .data.asx.ingest import ingest_master_eodhd
+
+    n = ingest_master_eodhd(get_settings())
+    console.print(f"[green]Security master:[/green] {n} symbols")
+
+
+@ingest_app.command("asx-prices")
+def ingest_asx_prices(
     start: str | None = typer.Option(None, help="Override universe.start_date."),
     end: str | None = typer.Option(None, help="Override universe.end_date."),
     limit: int | None = typer.Option(None, help="Limit number of tickers (smoke test)."),
 ) -> None:
-    """Bulk-download daily OHLCV from yfinance for the universe."""
-    from .data.yfinance_client import download_prices
+    """Daily ASX prices from EODHD for every master symbol, delisted included."""
+    from .data.asx.ingest import ingest_prices_eodhd
 
-    s = get_settings()
-    n = download_prices(s, start=start, end=end, limit=limit)
+    n = ingest_prices_eodhd(get_settings(), limit=limit, start=start, end=end)
     console.print(f"[green]Prices ingested:[/green] {n} tickers")
 
 
-@ingest_app.command("fundamentals")
-def ingest_fundamentals(
-    n_calls: int | None = typer.Option(None, help="Cap number of API calls this run."),
+@ingest_app.command("asx-fundamentals")
+def ingest_asx_fundamentals(
+    limit: int | None = typer.Option(None, help="Limit number of tickers (smoke test)."),
 ) -> None:
-    """Pull income/balance/cashflow/earnings from Alpha Vantage for the AV subset."""
-    from .data.alpha_vantage_client import ingest_fundamentals as _ingest
+    """ASX statements (with filing dates), share counts and sectors from EODHD."""
+    from .data.asx.ingest import ingest_fundamentals_eodhd
+
+    stats = ingest_fundamentals_eodhd(get_settings(), limit=limit)
+    console.print(f"[green]Fundamentals ingested:[/green] {stats}")
+
+
+@ingest_app.command("asx-files")
+def ingest_asx_files(
+    prices: Path | None = typer.Option(None, help="CSV file or folder of per-symbol CSVs."),
+    master: Path | None = typer.Option(None, help="Security master CSV."),
+    fundamentals: Path | None = typer.Option(None, help="Wide fundamentals CSV (see schema.py)."),
+    column_map: list[str] = typer.Option(
+        [], "--map", help="Vendor header mapping, e.g. --map 'Unadjusted Close=close'."
+    ),
+) -> None:
+    """Import vendor exports (Norgate / SIRCA / DatAnalysis / any CSV) into the stores."""
+    from .data.asx import ingest as ing
+    from .data.asx.files import parse_column_map
 
     s = get_settings()
-    n = _ingest(s, max_calls=n_calls)
-    console.print(f"[green]Fundamentals API calls used:[/green] {n}")
+    cmap = parse_column_map(column_map)
+    if not any((prices, master, fundamentals)):
+        raise typer.BadParameter("Give at least one of --prices, --master, --fundamentals.")
+    try:
+        if master:
+            n = ing.ingest_master_files(s, master, cmap)
+            console.print(f"[green]Master:[/green] {n} symbols")
+        if prices:
+            n = ing.ingest_prices_files(s, prices, cmap)
+            console.print(f"[green]Prices:[/green] {n} tickers")
+        if fundamentals:
+            stats = ing.ingest_fundamentals_files(s, fundamentals, cmap)
+            console.print(f"[green]Fundamentals:[/green] {stats}")
+    except ValueError as e:  # a vendor-header problem, not a crash
+        raise typer.BadParameter(str(e)) from e
 
 
-@ingest_app.command("news")
-def ingest_news(
-    n_calls: int | None = typer.Option(None, help="Cap number of API calls this run."),
-) -> None:
-    """Pull NEWS_SENTIMENT for the AV subset."""
-    from .data.alpha_vantage_client import ingest_news as _ingest
+# ---------------------------------------------------------------------------
+# universe / data quality (ASX)
+# ---------------------------------------------------------------------------
+
+
+@universe_app.command("build")
+def universe_build() -> None:
+    """Rebuild point-in-time eligibility at every rebalance date and log the counts."""
+    from .data.asx.universe import build_asx_eligibility, eligibility_counts
 
     s = get_settings()
-    n = _ingest(s, max_calls=n_calls)
-    console.print(f"[green]News API calls used:[/green] {n}")
+    elig = build_asx_eligibility(s)
+    counts = eligibility_counts(elig)
+    if counts.empty:
+        console.print("[red]No eligibility rows produced.[/red]")
+        raise typer.Exit(1)
+    last = counts.iloc[-1]
+    console.print(
+        f"[green]Eligibility built:[/green] {len(counts)} rebalance dates; eligible per date "
+        f"min {counts['eligible'].min()}, median {int(counts['eligible'].median())}, "
+        f"max {counts['eligible'].max()}; latest {last['date'].date()}: {last['eligible']} of "
+        f"{last['listed']} listed ({last['in_asx100_proxy']} in the ASX 100 proxy). "
+        f"Counts -> {s.data.universe_counts_path}"
+    )
 
 
-@ingest_app.command("insider")
-def ingest_insider(
-    n_calls: int | None = typer.Option(None, help="Cap number of API calls this run."),
-) -> None:
-    """Pull INSIDER_TRANSACTIONS for the AV subset."""
-    from .data.alpha_vantage_client import ingest_insider as _ingest
+@data_app.command("audit")
+def data_audit() -> None:
+    """QSM-2 checks: history, survivorship, delisting spot check, report dates, benchmark."""
+    from rich.table import Table
+
+    from .data.asx.audit import run_audit, write_report
 
     s = get_settings()
-    n = _ingest(s, max_calls=n_calls)
-    console.print(f"[green]Insider API calls used:[/green] {n}")
+    checks = run_audit(s)
+    table = Table("check", "status", "detail", show_lines=True)
+    colour = {"pass": "green", "warn": "yellow", "fail": "red"}
+    for c in checks:
+        table.add_row(c.name, f"[{colour[c.status]}]{c.status}[/]", c.detail)
+    console.print(table)
+    console.print(f"Report -> {write_report(s, checks)}")
+    if any(c.status == "fail" for c in checks):
+        raise typer.Exit(1)
 
 
 # ---------------------------------------------------------------------------
@@ -147,7 +210,7 @@ def ingest_insider(
 @features_app.command("build")
 def features_build(
     groups: str = typer.Option(
-        "price,fundamental,sentiment",
+        "price,fundamental",
         help="Comma-separated factor groups to build.",
     ),
 ) -> None:
@@ -215,8 +278,10 @@ def backtest(
     """End-to-end backtest using stored ensemble scores."""
     from .portfolio.backtest import run_backtest
 
+    if optimizer not in ("decile", "cvxpy"):
+        raise typer.BadParameter("optimizer must be decile or cvxpy")
     s = get_settings()
-    summary = run_backtest(s, run_id=run_id, optimizer=optimizer)
+    summary = run_backtest(s, run_id=run_id, optimizer=optimizer)  # type: ignore[arg-type]
     console.print(f"[green]Backtest complete:[/green] {summary}")
 
 

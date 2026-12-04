@@ -1,11 +1,11 @@
 """Fundamental factors -- value, quality, growth, profitability.
 
-Computed from Alpha Vantage's quarterly statements (income, balance,
-cashflow, earnings) plus the daily ``OVERVIEW`` snapshot for shares-out
-and market-cap. The ``period_end + publication_lag_days`` convention
+Computed from statements (income, balance, cashflow, earnings) and a daily
+point-in-time market cap (or, without one, an ``OVERVIEW`` snapshot). The ``period_end + publication_lag_days`` convention
 (see ``Settings.factors.fundamental_publication_lag_days``) prevents
 look-ahead bias: a value is only available from
-``fiscalDateEnding + 90 days`` onward.
+``fiscalDateEnding + 90 days`` onward. With ``factors.use_report_dates`` a
+row's own report date replaces that fixed lag.
 
 The output is a long-form DataFrame indexed by ``(date, symbol)``,
 forward-filled within each symbol so the daily price calendar can join
@@ -18,6 +18,8 @@ import numpy as np
 import pandas as pd
 
 from ..config import Settings
+from ..data.asx.fundamentals import availability_date
+from ..data.asx.schema import PERIODS_PER_YEAR
 
 FUNDAMENTAL_FACTORS = [
     # Value (8)
@@ -52,6 +54,18 @@ FUNDAMENTAL_FACTORS = [
 ]
 
 
+# Private columns carried through the daily expansion for the point-in-time market-cap path.
+PIT_NUMERATORS = [
+    "_equity",
+    "_ni_ttm",
+    "_rev_ttm",
+    "_fcf_ttm",
+    "_ebit_ttm",
+    "_div_ttm",
+    "_net_debt",
+]
+
+
 def _safe_div(a: pd.Series, b: pd.Series) -> pd.Series:
     return a / b.replace(0, np.nan)
 
@@ -70,12 +84,15 @@ def _coerce_datetime_ns(s: pd.Series) -> pd.Series:
     return pd.to_datetime(s, errors="coerce").astype("datetime64[ns]")
 
 
-def _quarterly_long(stmt_df: pd.DataFrame, name: str) -> pd.DataFrame:
-    """Pivot the AV statement frame to ``(symbol, fiscalDateEnding) -> {col: value}``."""
+def _quarterly_long(stmt_df: pd.DataFrame, name: str, frequency: str = "quarterly") -> pd.DataFrame:
+    """Pivot a statement frame to ``(symbol, fiscalDateEnding) -> {col: value}``.
+
+    ``frequency`` is the cadence to keep: ``quarterly``, ``semiannual`` or ``annual``.
+    """
     if stmt_df.empty:
         return pd.DataFrame()
     q = _coerce_symbol_str(stmt_df)
-    q = q[q["frequency"] == "quarterly"].copy()
+    q = q[q["frequency"] == frequency].copy()
     if q.empty:
         return pd.DataFrame()
     q["fiscalDateEnding"] = pd.to_datetime(q["fiscalDateEnding"], errors="coerce")
@@ -86,24 +103,24 @@ def _quarterly_long(stmt_df: pd.DataFrame, name: str) -> pd.DataFrame:
     return q
 
 
-def _ttm(group: pd.DataFrame, col: str) -> pd.Series:
-    """Trailing twelve months sum (4 quarters) per symbol."""
+def _ttm(group: pd.DataFrame, col: str, ppy: int = 4, min_p: int = 2) -> pd.Series:
+    """Trailing twelve months sum (``ppy`` periods) per symbol."""
     if col not in group.columns:
         return pd.Series(np.nan, index=group.index)
     return (
         group[col]
         .groupby(level="symbol", group_keys=False)
-        .apply(lambda x: x.rolling(4, min_periods=2).sum())
+        .apply(lambda x: x.rolling(ppy, min_periods=min_p).sum())
     )
 
 
-def _ttm_avg(group: pd.DataFrame, col: str) -> pd.Series:
+def _ttm_avg(group: pd.DataFrame, col: str, ppy: int = 4, min_p: int = 2) -> pd.Series:
     if col not in group.columns:
         return pd.Series(np.nan, index=group.index)
     return (
         group[col]
         .groupby(level="symbol", group_keys=False)
-        .apply(lambda x: x.rolling(4, min_periods=2).mean())
+        .apply(lambda x: x.rolling(ppy, min_periods=min_p).mean())
     )
 
 
@@ -115,13 +132,24 @@ def compute_fundamental_factors(
     cashflow: pd.DataFrame,
     earnings: pd.DataFrame,
     prices: pd.DataFrame,
+    mcap_daily: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
-    """Build the 25 fundamental factors at quarterly granularity, then expand to daily.
+    """Build the 25 fundamental factors at statement granularity, then expand to daily.
 
-    The expansion uses a forward-asof on (symbol, date) so a quarterly value
-    becomes available exactly ``publication_lag_days`` after period end and
-    persists until the next quarter publishes.
+    The expansion uses a forward-asof on (symbol, date) so a statement becomes
+    available on its report date (``factors.use_report_dates``) or, failing
+    that, ``publication_lag_days`` after period end, and persists until the
+    next statement publishes. ``factors.statement_frequency`` picks quarterly,
+    semiannual or annual statements and sets the TTM and year-on-year windows.
+
+    ``mcap_daily`` (``date, symbol, mcap``) is a point-in-time market cap. When
+    given, the seven market-cap-dependent ratios are formed on each trading day
+    from that day's market cap. Without it they fall back to the single
+    ``OVERVIEW`` snapshot, which looks ahead (QSM-18).
     """
+    freq = s.factors.statement_frequency
+    ppy = PERIODS_PER_YEAR[freq]
+    min_p = min(2, ppy)
     prices = _coerce_symbol_str(prices)
     overview = _coerce_symbol_str(overview)
     income = _coerce_symbol_str(income)
@@ -132,10 +160,10 @@ def compute_fundamental_factors(
     if income.empty or balance.empty:
         return _empty(prices)
 
-    inc = _quarterly_long(income, "income")
-    bal = _quarterly_long(balance, "balance")
-    cf = _quarterly_long(cashflow, "cashflow")
-    earn = _quarterly_long(earnings, "earnings")
+    inc = _quarterly_long(income, "income", freq)
+    bal = _quarterly_long(balance, "balance", freq)
+    cf = _quarterly_long(cashflow, "cashflow", freq)
+    earn = _quarterly_long(earnings, "earnings", freq)
 
     # Align to (symbol, fiscalDateEnding).
     panel = pd.concat({"inc": inc, "bal": bal, "cf": cf, "earn": earn}, axis=1)
@@ -152,53 +180,53 @@ def compute_fundamental_factors(
     revenue_ttm = (
         col("inc", "totalRevenue")
         .groupby(level="symbol", group_keys=False)
-        .apply(lambda x: x.rolling(4, min_periods=2).sum())
+        .apply(lambda x: x.rolling(ppy, min_periods=min_p).sum())
     )
     gp_ttm = (
         col("inc", "grossProfit")
         .groupby(level="symbol", group_keys=False)
-        .apply(lambda x: x.rolling(4, min_periods=2).sum())
+        .apply(lambda x: x.rolling(ppy, min_periods=min_p).sum())
     )
     ebit_ttm = (
         col("inc", "ebit")
         .groupby(level="symbol", group_keys=False)
-        .apply(lambda x: x.rolling(4, min_periods=2).sum())
+        .apply(lambda x: x.rolling(ppy, min_periods=min_p).sum())
     )
     ni_ttm = (
         col("inc", "netIncome")
         .groupby(level="symbol", group_keys=False)
-        .apply(lambda x: x.rolling(4, min_periods=2).sum())
+        .apply(lambda x: x.rolling(ppy, min_periods=min_p).sum())
     )
     int_exp_ttm = (
         col("inc", "interestExpense")
         .groupby(level="symbol", group_keys=False)
-        .apply(lambda x: x.rolling(4, min_periods=2).sum())
+        .apply(lambda x: x.rolling(ppy, min_periods=min_p).sum())
     )
     cfo_ttm = (
         col("cf", "operatingCashflow")
         .groupby(level="symbol", group_keys=False)
-        .apply(lambda x: x.rolling(4, min_periods=2).sum())
+        .apply(lambda x: x.rolling(ppy, min_periods=min_p).sum())
     )
     capex_ttm = (
         col("cf", "capitalExpenditures")
         .groupby(level="symbol", group_keys=False)
-        .apply(lambda x: x.rolling(4, min_periods=2).sum())
+        .apply(lambda x: x.rolling(ppy, min_periods=min_p).sum())
     )
     div_ttm = (
         col("cf", "dividendPayout")
         .groupby(level="symbol", group_keys=False)
-        .apply(lambda x: x.rolling(4, min_periods=2).sum())
+        .apply(lambda x: x.rolling(ppy, min_periods=min_p).sum())
     )
     fcf_ttm = cfo_ttm - capex_ttm.abs()
 
     # Balance-sheet items (point-in-time).
     total_assets = col("bal", "totalAssets")
     total_assets_avg = total_assets.groupby(level="symbol", group_keys=False).apply(
-        lambda x: x.rolling(4, min_periods=2).mean()
+        lambda x: x.rolling(ppy, min_periods=min_p).mean()
     )
     total_equity = col("bal", "totalShareholderEquity")
     total_equity_avg = total_equity.groupby(level="symbol", group_keys=False).apply(
-        lambda x: x.rolling(4, min_periods=2).mean()
+        lambda x: x.rolling(ppy, min_periods=min_p).mean()
     )
     total_liab = col("bal", "totalLiabilities")
     short_debt = col("bal", "shortLongTermDebtTotal")
@@ -211,8 +239,9 @@ def compute_fundamental_factors(
     # value: requires market-cap which we'll join from OVERVIEW (latest snapshot)
     if not overview.empty:
         ov = overview.drop_duplicates("symbol", keep="last").set_index("symbol")
-        mcap = pd.to_numeric(ov.get("MarketCapitalization"), errors="coerce")
-        shares = pd.to_numeric(ov.get("SharesOutstanding"), errors="coerce")
+        none = pd.Series(np.nan, index=ov.index)
+        mcap = pd.to_numeric(ov.get("MarketCapitalization", none), errors="coerce")
+        shares = pd.to_numeric(ov.get("SharesOutstanding", none), errors="coerce")
     else:
         mcap = pd.Series(dtype=float)
         shares = pd.Series(dtype=float)
@@ -223,7 +252,8 @@ def compute_fundamental_factors(
     f["_mcap"] = mcap_aligned
     f["_shares"] = shares_aligned
 
-    ev = f["_mcap"] + (long_debt.fillna(0) + short_debt.fillna(0) - cash.fillna(0))
+    net_debt = long_debt.fillna(0) + short_debt.fillna(0) - cash.fillna(0)
+    ev = f["_mcap"] + net_debt
 
     f["book_to_market"] = _safe_div(total_equity, f["_mcap"])
     f["earnings_yield"] = _safe_div(ni_ttm, f["_mcap"])
@@ -233,6 +263,15 @@ def compute_fundamental_factors(
     f["ev_to_sales"] = _safe_div(ev, revenue_ttm)
     f["dividend_yield"] = _safe_div(div_ttm.abs(), f["_mcap"])
     f["payout_ratio"] = _safe_div(div_ttm.abs(), ni_ttm.abs())
+    # Numerators of the market-cap ratios, kept so they can be re-divided each day
+    # by a point-in-time market cap instead of the single OVERVIEW snapshot.
+    f["_equity"] = total_equity
+    f["_ni_ttm"] = ni_ttm
+    f["_rev_ttm"] = revenue_ttm
+    f["_fcf_ttm"] = fcf_ttm
+    f["_ebit_ttm"] = ebit_ttm
+    f["_div_ttm"] = div_ttm.abs()
+    f["_net_debt"] = net_debt
 
     f["roe"] = _safe_div(ni_ttm, total_equity_avg)
     f["roa"] = _safe_div(ni_ttm, total_assets_avg)
@@ -241,7 +280,7 @@ def compute_fundamental_factors(
     f["asset_turnover"] = _safe_div(revenue_ttm, total_assets_avg)
     f["accruals"] = _safe_div(
         accruals_q.groupby(level="symbol", group_keys=False).apply(
-            lambda x: x.rolling(4, min_periods=2).sum()
+            lambda x: x.rolling(ppy, min_periods=min_p).sum()
         ),
         total_assets_avg,
     )
@@ -249,13 +288,13 @@ def compute_fundamental_factors(
     f["interest_coverage"] = _safe_div(ebit_ttm, int_exp_ttm.abs())
 
     # growth
-    rev_yoy = revenue_ttm / revenue_ttm.groupby(level="symbol").shift(4) - 1.0
-    rev_3y = revenue_ttm / revenue_ttm.groupby(level="symbol").shift(12) - 1.0
+    rev_yoy = revenue_ttm / revenue_ttm.groupby(level="symbol").shift(ppy) - 1.0
+    rev_3y = revenue_ttm / revenue_ttm.groupby(level="symbol").shift(3 * ppy) - 1.0
     eps_q = col("earn", "reportedEPS")
-    eps_yoy = eps_q / eps_q.groupby(level="symbol").shift(4) - 1.0
+    eps_yoy = eps_q / eps_q.groupby(level="symbol").shift(ppy) - 1.0
     margin_q = _safe_div(col("inc", "grossProfit"), col("inc", "totalRevenue"))
-    margin_trend = margin_q - margin_q.groupby(level="symbol").shift(4)
-    asset_growth = total_assets / total_assets.groupby(level="symbol").shift(4) - 1.0
+    margin_trend = margin_q - margin_q.groupby(level="symbol").shift(ppy)
+    asset_growth = total_assets / total_assets.groupby(level="symbol").shift(ppy) - 1.0
     f["sales_growth_3y"] = rev_3y
     f["eps_growth_yoy"] = eps_yoy
     f["margin_trend_4q"] = margin_trend
@@ -268,7 +307,7 @@ def compute_fundamental_factors(
     f["earnings_stability"] = (
         -col("earn", "reportedEPS")
         .groupby(level="symbol", group_keys=False)
-        .apply(lambda x: x.rolling(8, min_periods=4).std())
+        .apply(lambda x: x.rolling(2 * ppy, min_periods=ppy).std())
     )
     # Piotroski-like F-score proxy (5 binary signals)
     fs = (
@@ -280,16 +319,44 @@ def compute_fundamental_factors(
     )
     f["f_score_proxy"] = fs.astype(float)
 
-    # keep only the public factor columns
-    f = f[FUNDAMENTAL_FACTORS]
+    # keep the public factor columns plus the private numerators
+    f = f[FUNDAMENTAL_FACTORS + PIT_NUMERATORS]
+    # A statement is usable once every part of it is out, so take the latest report date.
+    reported = [
+        pd.to_datetime(panel[(k, "reportedDate")], errors="coerce")
+        for k in ("inc", "bal", "cf", "earn")
+        if (k, "reportedDate") in panel.columns
+    ]
+    f["reportedDate"] = pd.concat(reported, axis=1).max(axis=1) if reported else pd.NaT
 
-    # ---- expand quarterly -> daily with publication lag ----
+    # ---- expand statements -> daily at each row's availability date ----
     f = f.reset_index()
-    lag = pd.Timedelta(days=s.factors.fundamental_publication_lag_days)
-    f["available_from"] = f["fiscalDateEnding"] + lag
+    f["available_from"] = availability_date(f["fiscalDateEnding"], f["reportedDate"], s)
 
-    daily = _expand_to_daily(prices, f, FUNDAMENTAL_FACTORS)
-    return daily
+    daily = _expand_to_daily(prices, f, FUNDAMENTAL_FACTORS + PIT_NUMERATORS)
+    if mcap_daily is not None:
+        daily = _apply_daily_value_ratios(daily, mcap_daily)
+    return daily[FUNDAMENTAL_FACTORS]
+
+
+def _apply_daily_value_ratios(daily: pd.DataFrame, mcap_daily: pd.DataFrame) -> pd.DataFrame:
+    """Rebuild the market-cap ratios each day from that day's point-in-time market cap."""
+    m = mcap_daily[["date", "symbol", "mcap"]].copy()
+    m["symbol"] = m["symbol"].astype(str)
+    m["date"] = _coerce_datetime_ns(m["date"])
+    mc = m.drop_duplicates(["date", "symbol"], keep="last").set_index(["date", "symbol"])["mcap"]
+    mc = mc.reindex(daily.index)
+    mc = mc.where(mc > 0)
+    ev = mc + daily["_net_debt"].fillna(0.0)
+    out = daily.copy()
+    out["book_to_market"] = _safe_div(daily["_equity"], mc)
+    out["earnings_yield"] = _safe_div(daily["_ni_ttm"], mc)
+    out["sales_yield"] = _safe_div(daily["_rev_ttm"], mc)
+    out["fcf_yield"] = _safe_div(daily["_fcf_ttm"], mc)
+    out["ebit_to_ev"] = _safe_div(daily["_ebit_ttm"], ev)
+    out["ev_to_sales"] = _safe_div(ev, daily["_rev_ttm"])
+    out["dividend_yield"] = _safe_div(daily["_div_ttm"], mc)
+    return out
 
 
 def _expand_to_daily(

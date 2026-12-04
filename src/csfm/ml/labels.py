@@ -7,25 +7,52 @@ on date ``t``. Winsorised at ``label.winsorize_pct``.
 
 from __future__ import annotations
 
+from typing import cast
+
 import numpy as np
 import pandas as pd
 
 from ..config import Settings
 
+STALE_DAYS = 30  # a series ending this long before the data does is a delisting (as in ingest)
+
 
 def compute_forward_returns(
     prices: pd.DataFrame,
     horizon: int = 5,
+    delisting_return: float | None = None,
 ) -> pd.DataFrame:
-    """Forward log return per (date, symbol).
+    """Forward log return per (date, symbol) over ``horizon`` days of the market calendar.
 
-    Aligns: for each date ``t``, value = log(adj_close_{t+horizon} / adj_close_t).
-    Returns a long-format DataFrame indexed (date, symbol).
+    value = log(adj_close_{t+horizon} / adj_close_t), where the calendar is every date
+    any symbol traded, so a stock's own missing days don't stretch its horizon. A
+    trading halt inside the window carries the last price forward.
+
+    A stock that stops trading for good inside the window (its series ends more than
+    ``STALE_DAYS`` before the data does) is the survivorship trap: without
+    ``delisting_return`` its return is NaN, so models never learn from the names about
+    to die. With it, the return is the last traded price plus ``log(1 + delisting_return)``.
+    Returns a long-format DataFrame indexed (date, symbol), one row per input price.
     """
-    df = prices.sort_values(["symbol", "date"]).reset_index(drop=True).copy()
-    df["fwd_close"] = df.groupby("symbol", sort=False)["adj_close"].shift(-horizon)
-    df["fwd_ret"] = np.log(df["fwd_close"] / df["adj_close"])
-    return df.set_index(["date", "symbol"])[["fwd_ret"]]
+    px = prices[["date", "symbol", "adj_close"]].drop_duplicates(["date", "symbol"], keep="last")
+    wide = px.pivot(index="date", columns="symbol", values="adj_close").sort_index()  # noqa: PD010
+    cal = pd.DatetimeIndex(wide.index)
+    # last traded date per symbol (every column has one: it came from a price row)
+    last = np.asarray(wide.notna().iloc[::-1].idxmax(), dtype="datetime64[ns]")
+    days = np.asarray(cal, dtype="datetime64[ns]")
+    alive = pd.DataFrame(days[:, None] <= last[None, :], index=wide.index, columns=wide.columns)
+    end_alive = alive.shift(-horizon, fill_value=False)
+    fwd = cast(pd.DataFrame, np.log(wide.ffill().shift(-horizon) / wide))  # NaN past calendar end
+    if delisting_return is None:
+        fwd = fwd.where(end_alive)
+    else:
+        died = (last < days[-1] - np.timedelta64(STALE_DAYS, "D"))[None, :]
+        fwd = fwd.where(end_alive | died) + np.where(
+            ~end_alive & died, np.log1p(delisting_return), 0
+        )
+    stacked = cast(pd.Series, fwd.stack(future_stack=True))  # noqa: PD013
+    traded = cast(pd.Series, wide.notna().stack(future_stack=True))  # noqa: PD013
+    return stacked[traded].rename("fwd_ret").to_frame().rename_axis(["date", "symbol"])
 
 
 def compute_labels(s: Settings, prices: pd.DataFrame) -> pd.Series:
@@ -34,7 +61,9 @@ def compute_labels(s: Settings, prices: pd.DataFrame) -> pd.Series:
     Order: winsorize first (clip raw outliers), then demean per date so the
     final label has zero cross-sectional mean by construction.
     """
-    fwd = compute_forward_returns(prices, horizon=s.label.forward_horizon_days)["fwd_ret"]
+    fwd = compute_forward_returns(prices, s.label.forward_horizon_days, s.label.delisting_return)[
+        "fwd_ret"
+    ]
     lo, hi = s.label.winsorize_pct
     qlo = fwd.groupby(level="date").transform(lambda x: x.quantile(lo))
     qhi = fwd.groupby(level="date").transform(lambda x: x.quantile(hi))

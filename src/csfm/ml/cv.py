@@ -95,8 +95,8 @@ class PurgedKFold:
                     fold=k,
                     train_idx=train_idx,
                     test_idx=test_idx,
-                    train_dates=pd.DatetimeIndex(np.sort(dates_arr.iloc[train_idx].unique())),
-                    test_dates=pd.DatetimeIndex(np.sort(dates_arr.iloc[test_idx].unique())),
+                    train_dates=pd.DatetimeIndex(np.unique(dates_arr.to_numpy()[train_idx])),
+                    test_dates=pd.DatetimeIndex(np.unique(dates_arr.to_numpy()[test_idx])),
                 )
             )
         return out

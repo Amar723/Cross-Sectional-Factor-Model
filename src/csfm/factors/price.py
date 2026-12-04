@@ -10,6 +10,8 @@ The factor names match :data:`PRICE_FACTORS` -- 34 features in total.
 
 from __future__ import annotations
 
+from typing import cast
+
 import numpy as np
 import pandas as pd
 
@@ -112,107 +114,109 @@ def compute_log_return(df: pd.DataFrame) -> pd.Series:
 
 def compute_price_factors(prices: pd.DataFrame, benchmark_symbol: str = "SPY") -> pd.DataFrame:
     """Vectorised computation of all 34 price-based factors."""
-    df = prices.sort_values(["symbol", "date"]).reset_index(drop=True).copy()
-    df["ret"] = compute_log_return(df)
+    panel = prices.sort_values(["symbol", "date"]).reset_index(drop=True).copy()
+    panel["ret"] = compute_log_return(panel)
 
     bench = (
-        df.loc[df["symbol"] == benchmark_symbol, ["date", "ret"]]
+        panel.loc[panel["symbol"] == benchmark_symbol, ["date", "ret"]]
         .rename(columns={"ret": "bench_ret"})
         .drop_duplicates("date")
     )
-    df = df.merge(bench, on="date", how="left")
+    panel = panel.merge(bench, on="date", how="left")
 
-    sym = df["symbol"]
+    sym = panel["symbol"]
 
     # ---- momentum / reversal ----
-    df["ret_1d"] = df["ret"]
-    df["ret_5d"] = _roll_sum(df["ret"], sym, 5, 3)
-    df["ret_21d"] = _roll_sum(df["ret"], sym, 21, 10)
-    df["mom_12_1"] = _roll_sum(_shift(df["ret"], sym, 21), sym, 252 - 21, 100)
-    df["mom_6_1"] = _roll_sum(_shift(df["ret"], sym, 21), sym, 126 - 21, 50)
-    df["mom_3_1"] = _roll_sum(_shift(df["ret"], sym, 21), sym, 63 - 21, 20)
-    df["rev_1w"] = -df["ret_5d"]
-    df["rev_1m"] = -df["ret_21d"]
-    df["max_ret_21d"] = _roll_max(df["ret"], sym, 21, 10)
-    df["dist_52w_high"] = df["close"] / _roll_max(df["high"], sym, 252, 63) - 1.0
+    panel["ret_1d"] = panel["ret"]
+    panel["ret_5d"] = _roll_sum(panel["ret"], sym, 5, 3)
+    panel["ret_21d"] = _roll_sum(panel["ret"], sym, 21, 10)
+    panel["mom_12_1"] = _roll_sum(_shift(panel["ret"], sym, 21), sym, 252 - 21, 100)
+    panel["mom_6_1"] = _roll_sum(_shift(panel["ret"], sym, 21), sym, 126 - 21, 50)
+    panel["mom_3_1"] = _roll_sum(_shift(panel["ret"], sym, 21), sym, 63 - 21, 20)
+    panel["rev_1w"] = -panel["ret_5d"]
+    panel["rev_1m"] = -panel["ret_21d"]
+    panel["max_ret_21d"] = _roll_max(panel["ret"], sym, 21, 10)
+    panel["dist_52w_high"] = panel["close"] / _roll_max(panel["high"], sym, 252, 63) - 1.0
 
     # ---- risk ----
-    df["vol_20d"] = _roll_std(df["ret"], sym, 20, 10)
-    df["vol_60d"] = _roll_std(df["ret"], sym, 60, 20)
-    df["vol_252d"] = _roll_std(df["ret"], sym, 252, 63)
-    df["ewma_vol"] = _grp(df["ret"], sym).transform(
+    panel["vol_20d"] = _roll_std(panel["ret"], sym, 20, 10)
+    panel["vol_60d"] = _roll_std(panel["ret"], sym, 60, 20)
+    panel["vol_252d"] = _roll_std(panel["ret"], sym, 252, 63)
+    panel["ewma_vol"] = _grp(panel["ret"], sym).transform(
         lambda x: x.ewm(halflife=10, min_periods=10).std()
     )
-    df["downside_vol_20d"] = _grp(df["ret"].where(df["ret"] < 0), sym).transform(
+    panel["downside_vol_20d"] = _grp(panel["ret"].where(panel["ret"] < 0), sym).transform(
         lambda x: x.rolling(20, min_periods=5).std()
     )
-    rb = df["ret"] * df["bench_ret"]
-    cov = _roll_mean(rb, sym, 252, 63) - _roll_mean(df["ret"], sym, 252, 63) * _roll_mean(
-        df["bench_ret"], sym, 252, 63
+    rb = panel["ret"] * panel["bench_ret"]
+    cov = _roll_mean(rb, sym, 252, 63) - _roll_mean(panel["ret"], sym, 252, 63) * _roll_mean(
+        panel["bench_ret"], sym, 252, 63
     )
-    var_b = _grp(df["bench_ret"], sym).transform(lambda x: x.rolling(252, min_periods=63).var())
-    df["beta_252d"] = cov / var_b.replace(0, np.nan)
-    df["beta_sq"] = df["beta_252d"] ** 2
-    resid = df["ret"] - df["beta_252d"] * df["bench_ret"]
-    df["idio_vol_60d"] = _roll_std(resid, sym, 60, 20)
+    var_b = _grp(panel["bench_ret"], sym).transform(lambda x: x.rolling(252, min_periods=63).var())
+    panel["beta_252d"] = cov / var_b.replace(0, np.nan)
+    panel["beta_sq"] = panel["beta_252d"] ** 2
+    resid = panel["ret"] - panel["beta_252d"] * panel["bench_ret"]
+    panel["idio_vol_60d"] = _roll_std(resid, sym, 60, 20)
 
     # ---- liquidity / microstructure ----
-    df["dollar_vol"] = df["close"] * df["volume"]
-    df["log_dollar_vol_20d"] = np.log1p(_roll_mean(df["dollar_vol"], sym, 20, 5).clip(lower=0))
-    illiq_raw = df["ret"].abs() / df["dollar_vol"].replace(0, np.nan)
-    df["amihud_illiq_20d"] = _roll_mean(illiq_raw, sym, 20, 5)
-    df["zero_ret_days_21d"] = _roll_sum((df["ret"].abs() < 1e-8).astype(float), sym, 21, 10)
-    cov_lag = _grp(df["ret"], sym).transform(
+    panel["dollar_vol"] = panel["close"] * panel["volume"]
+    panel["log_dollar_vol_20d"] = np.log1p(
+        _roll_mean(panel["dollar_vol"], sym, 20, 5).clip(lower=0)
+    )
+    illiq_raw = panel["ret"].abs() / panel["dollar_vol"].replace(0, np.nan)
+    panel["amihud_illiq_20d"] = _roll_mean(illiq_raw, sym, 20, 5)
+    panel["zero_ret_days_21d"] = _roll_sum((panel["ret"].abs() < 1e-8).astype(float), sym, 21, 10)
+    cov_lag = _grp(panel["ret"], sym).transform(
         lambda x: x.rolling(20, min_periods=10).cov(x.shift(1))
     )
-    df["roll_spread"] = 2.0 * np.sqrt(np.maximum(-cov_lag, 0.0))
-    vmean = _roll_mean(df["volume"], sym, 20, 10)
-    vstd = _roll_std(df["volume"], sym, 20, 10)
-    df["vol_spike_z"] = (df["volume"] - vmean) / vstd.replace(0, np.nan)
+    panel["roll_spread"] = 2.0 * np.sqrt(np.maximum(-cov_lag, 0.0))
+    vmean = _roll_mean(panel["volume"], sym, 20, 10)
+    vstd = _roll_std(panel["volume"], sym, 20, 10)
+    panel["vol_spike_z"] = (panel["volume"] - vmean) / vstd.replace(0, np.nan)
 
     # ---- technical ----
-    pv = df["close"] * df["volume"]
-    df["vwap_dev_5d"] = (
-        df["close"]
-        / (_roll_sum(pv, sym, 5, 2) / _roll_sum(df["volume"], sym, 5, 2).replace(0, np.nan))
+    pv = panel["close"] * panel["volume"]
+    panel["vwap_dev_5d"] = (
+        panel["close"]
+        / (_roll_sum(pv, sym, 5, 2) / _roll_sum(panel["volume"], sym, 5, 2).replace(0, np.nan))
         - 1.0
     )
-    df["overnight_ret"] = df["open"] / _shift(df["close"], sym, 1) - 1.0
-    df["intraday_ret"] = df["close"] / df["open"].replace(0, np.nan) - 1.0
-    df["gap_size"] = df["overnight_ret"].abs()
+    panel["overnight_ret"] = panel["open"] / _shift(panel["close"], sym, 1) - 1.0
+    panel["intraday_ret"] = panel["close"] / panel["open"].replace(0, np.nan) - 1.0
+    panel["gap_size"] = panel["overnight_ret"].abs()
 
-    obv = _cumsum(np.sign(df["ret"].fillna(0.0)) * df["volume"], sym)
-    df["obv_z"] = (obv - _roll_mean(obv, sym, 60, 20)) / _roll_std(obv, sym, 60, 20).replace(
+    obv = _cumsum(np.sign(panel["ret"].fillna(0.0)) * panel["volume"], sym)
+    panel["obv_z"] = (obv - _roll_mean(obv, sym, 60, 20)) / _roll_std(obv, sym, 60, 20).replace(
         0, np.nan
     )
 
-    ema12 = _ewm_mean(df["close"], sym, 12)
-    ema26 = _ewm_mean(df["close"], sym, 26)
+    ema12 = _ewm_mean(panel["close"], sym, 12)
+    ema26 = _ewm_mean(panel["close"], sym, 26)
     macd = ema12 - ema26
-    df["macd_hist"] = (macd - _ewm_mean(macd, sym, 9)) / df["close"]
+    panel["macd_hist"] = (macd - _ewm_mean(macd, sym, 9)) / panel["close"]
 
-    delta = _grp(df["close"], sym).diff()
+    delta = _grp(panel["close"], sym).diff()
     gain = delta.where(delta > 0, 0.0)
     loss = (-delta).where(delta < 0, 0.0)
     avg_g = _ewm_alpha_mean(gain, sym, alpha=1 / 14, minp=14)
     avg_l = _ewm_alpha_mean(loss, sym, alpha=1 / 14, minp=14)
     rs = avg_g / avg_l.replace(0, np.nan)
-    df["rsi_14"] = 100.0 - 100.0 / (1.0 + rs)
+    panel["rsi_14"] = 100.0 - 100.0 / (1.0 + rs)
 
-    sma20 = _roll_mean(df["close"], sym, 20, 10)
-    sd20 = _roll_std(df["close"], sym, 20, 10)
-    df["bollinger_pos"] = (df["close"] - sma20) / (2 * sd20.replace(0, np.nan))
+    sma20 = _roll_mean(panel["close"], sym, 20, 10)
+    sd20 = _roll_std(panel["close"], sym, 20, 10)
+    panel["bollinger_pos"] = (panel["close"] - sma20) / (2 * sd20.replace(0, np.nan))
 
-    df["adx_14"] = _adx(df, win=14)
+    panel["adx_14"] = _adx(panel, win=14)
 
     # max drawdown last 60d on adj_close
-    rolling_high = _roll_max(df["adj_close"], sym, 60, 15)
-    df["max_drawdown_60d"] = df["adj_close"] / rolling_high.replace(0, np.nan) - 1.0
+    rolling_high = _roll_max(panel["adj_close"], sym, 60, 15)
+    panel["max_drawdown_60d"] = panel["adj_close"] / rolling_high.replace(0, np.nan) - 1.0
 
     # cross-sectional PCA loading (per-date)
-    df["pca1_loading"] = _pca_loading(df, win=60)
+    panel["pca1_loading"] = _pca_loading(panel, win=60)
 
-    out = df.set_index(["date", "symbol"])[PRICE_FACTORS].astype(float)
+    out = panel.set_index(["date", "symbol"])[PRICE_FACTORS].astype(float)
     out = out[~out.index.duplicated(keep="last")]
     return out
 
@@ -275,6 +279,6 @@ def _pca_loading(df: pd.DataFrame, win: int = 60) -> pd.Series:
             v = -v
         loadings.iloc[end - 1] = v
     loadings = loadings.ffill()
-    long = loadings.stack().rename("pca1_loading").reset_index()  # noqa: PD013
-    long.columns = ["date", "symbol", "pca1_loading"]
+    long = cast(pd.Series, loadings.stack()).rename("pca1_loading").reset_index()  # noqa: PD013
+    long.columns = pd.Index(["date", "symbol", "pca1_loading"])
     return df.merge(long, on=["date", "symbol"], how="left")["pca1_loading"].astype(float)

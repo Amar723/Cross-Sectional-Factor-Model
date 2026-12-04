@@ -42,7 +42,7 @@ def ensemble_scores(
     z = {k: zscore_per_date(v.rename("score")) for k, v in available.items()}
 
     aligned = pd.concat(z, axis=1, join="outer")
-    aligned.columns = list(z.keys())
+    aligned.columns = pd.Index(list(z.keys()))
     w = pd.Series({k: weights.get(k, 0.0) for k in aligned.columns}, dtype=float)
     if w.sum() <= 0:
         w = pd.Series(1.0 / aligned.shape[1], index=aligned.columns)
@@ -62,9 +62,9 @@ def combine_runs(s: Settings, run_id: str = "default") -> Path:
     scores: dict[str, pd.Series] = {}
     for name, p in candidates.items():
         if p.exists():
-            df = pd.read_parquet(p)
-            df["date"] = pd.to_datetime(df["date"])
-            scores[name] = df.set_index(["date", "symbol"])["score"]
+            frame = pd.read_parquet(p)
+            frame["date"] = pd.to_datetime(frame["date"])
+            scores[name] = frame.set_index(["date", "symbol"])["score"]
     if not scores:
         raise RuntimeError(f"No model scores found in {out_dir}")
     weights = s.models.ensemble.weights
@@ -79,6 +79,6 @@ def load_ensemble_scores(s: Settings, run_id: str = "default") -> pd.Series:
     p = Path(s.project_root) / "runs" / run_id / "scores_ensemble.parquet"
     if not p.exists():
         return pd.Series(dtype=float, name="score")
-    df = pd.read_parquet(p)
-    df["date"] = pd.to_datetime(df["date"])
-    return df.set_index(["date", "symbol"])["score"].rename("score")
+    frame = pd.read_parquet(p)
+    frame["date"] = pd.to_datetime(frame["date"])
+    return frame.set_index(["date", "symbol"])["score"].rename("score")

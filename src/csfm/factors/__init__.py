@@ -1,1 +1,1 @@
-"""Alpha factor library: price, fundamental, sentiment + neutralisation pipeline."""
+"""Alpha factor library: price, fundamental + neutralisation pipeline."""

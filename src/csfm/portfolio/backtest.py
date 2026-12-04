@@ -15,19 +15,19 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 import numpy as np
 import pandas as pd
 
 from ..config import Settings
+from ..data.store import load_prices
 from ..data.universe import build_universe
-from ..data.yfinance_client import load_prices
 from ..logging_setup import get_logger
 from ..ml.ensemble import load_ensemble_scores
 from ..ml.labels import compute_forward_returns
 from ..ml.lgbm_ranker import load_lgbm_scores
-from .costs import apply_costs
+from .costs import apply_costs, corwin_schultz_spread_bps
 
 log = get_logger(__name__)
 
@@ -45,7 +45,7 @@ def _resolve_rebalance_dates(prices: pd.DataFrame, freq: str) -> pd.DatetimeInde
     cal = pd.DatetimeIndex(np.sort(prices["date"].unique()))
     rebal = pd.date_range(cal.min(), cal.max(), freq=freq)
     snapped = pd.DatetimeIndex(
-        [cal[cal.searchsorted(d, side="left")] for d in rebal if d <= cal.max()]
+        [cal[int(cal.searchsorted(d, side="left"))] for d in rebal if d <= cal.max()]
     )
     return snapped.unique()
 
@@ -100,8 +100,8 @@ def _load_betas(s: Settings, prices: pd.DataFrame) -> pd.Series:
     bench_ret = np.log(bench).diff()
     out = {}
     for sym, sub in prices.groupby("symbol"):
-        sub = sub.set_index("date")["adj_close"]
-        ret = np.log(sub).diff()
+        series = sub.set_index("date")["adj_close"]
+        ret = cast(pd.Series, np.log(series)).diff()
         joined = pd.concat([ret.rename("r"), bench_ret.rename("b")], axis=1).dropna()
         if len(joined) < 100:
             out[sym] = 1.0
@@ -110,6 +110,12 @@ def _load_betas(s: Settings, prices: pd.DataFrame) -> pd.Series:
         var = float(joined["b"].var())
         out[sym] = cov / var if var > 0 else 1.0
     return pd.Series(out, name="beta")
+
+
+def _short_borrow_cost(w: pd.Series, s: Settings) -> float:
+    """Borrow fee on the short book over one holding period: a cost, so >= 0."""
+    short_gross = float(w.clip(upper=0).abs().sum())
+    return short_gross * (s.costs.short_borrow_bps / 1e4) * (s.label.forward_horizon_days / 252.0)
 
 
 def run_backtest(
@@ -137,7 +143,25 @@ def run_backtest(
     sectors = universe.set_index("symbol")["sector"]
     betas = _load_betas(s, prices) if optimizer == "cvxpy" else pd.Series(dtype=float)
 
-    fwd = compute_forward_returns(prices, horizon=s.label.forward_horizon_days)["fwd_ret"]
+    fwd = compute_forward_returns(prices, s.label.forward_horizon_days, s.label.delisting_return)[
+        "fwd_ret"
+    ]
+
+    # Cost inputs, smoothed over 20 days (single-day Corwin-Schultz and volume are too noisy).
+    px = prices.sort_values(["symbol", "date"]).copy()
+    by_sym = px.groupby("symbol")
+    cs = corwin_schultz_spread_bps(
+        px["high"], px["low"], by_sym["high"].shift(), by_sym["low"].shift(), floor_bps=0.0
+    )
+    px["half_spread_bps"] = cs.groupby(px["symbol"]).transform(
+        lambda x: x.rolling(20, min_periods=5).mean()
+    )
+    px["adv"] = (
+        (px["close"] * px["volume"])
+        .groupby(px["symbol"])
+        .transform(lambda x: x.rolling(20, min_periods=5).mean())
+    )
+    px = px.set_index("date").sort_index()
 
     rebals = _resolve_rebalance_dates(prices, s.universe.rebalance_freq)
     rebals = rebals[
@@ -174,13 +198,9 @@ def run_backtest(
 
         prev_aligned = prev_w.reindex(w.index).fillna(0.0)
         gross_pnl = float((w * r_fwd).sum())
-        px_today = prices.set_index("date").loc[d] if d in prices["date"].to_numpy() else None
+        px_today = px.loc[[d]] if d in px.index else None
         cost_bps = apply_costs(s, prev_aligned, w, px_today)
-        short_borrow = float(
-            (-w.clip(upper=0).abs()).sum()
-            * (s.costs.short_borrow_bps / 1e4)
-            * (s.label.forward_horizon_days / 252.0)
-        )
+        short_borrow = _short_borrow_cost(w, s)
         net_pnl = gross_pnl - cost_bps - short_borrow
 
         pnl_rows.append(

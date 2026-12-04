@@ -13,7 +13,7 @@ from pathlib import Path
 import pandas as pd
 
 from ..config import Settings
-from ..data.yfinance_client import load_prices
+from ..data.store import load_prices
 from ..logging_setup import get_logger
 from ..ml.ensemble import load_ensemble_scores
 from ..ml.labels import compute_forward_returns
@@ -33,18 +33,18 @@ def _load_pnl(out: Path) -> pd.Series:
     f = out / "backtest_pnl.parquet"
     if not f.exists():
         return pd.Series(dtype=float)
-    df = pd.read_parquet(f)
-    df["date"] = pd.to_datetime(df["date"])
-    return df.set_index("date")["net_pnl"]
+    pnl = pd.read_parquet(f)
+    pnl["date"] = pd.to_datetime(pnl["date"])
+    return pnl.set_index("date")["net_pnl"]
 
 
 def _load_weights(out: Path) -> pd.DataFrame:
     f = out / "backtest_weights.parquet"
     if not f.exists():
         return pd.DataFrame()
-    df = pd.read_parquet(f)
-    df["date"] = pd.to_datetime(df["date"])
-    return df.set_index("date")
+    weights = pd.read_parquet(f)
+    weights["date"] = pd.to_datetime(weights["date"])
+    return weights.set_index("date")
 
 
 def _load_summary(out: Path) -> dict:
@@ -54,11 +54,11 @@ def _load_summary(out: Path) -> dict:
     return json.loads(f.read_text())
 
 
-def _md_table(df: pd.DataFrame, max_rows: int = 50) -> str:
-    if df.empty:
+def _md_table(table: pd.DataFrame, max_rows: int = 50) -> str:
+    if table.empty:
         return "_(no data)_\n"
-    df = df.head(max_rows).copy()
-    return df.to_markdown(floatfmt=".4f") + ("\n_..._\n" if len(df) >= max_rows else "\n")
+    table = table.head(max_rows).copy()
+    return table.to_markdown(floatfmt=".4f") + ("\n_..._\n" if len(table) >= max_rows else "\n")
 
 
 def _render_quantstats(pnl: pd.Series, out: Path, benchmark: str | None = None) -> Path | None:
@@ -96,7 +96,9 @@ def render_report(s: Settings, run_id: str = "default") -> Path:
     if not scores.empty:
         prices = load_prices(s)
         if not prices.empty:
-            fwd = compute_forward_returns(prices, horizon=s.label.forward_horizon_days)["fwd_ret"]
+            fwd = compute_forward_returns(
+                prices, s.label.forward_horizon_days, s.label.delisting_return
+            )["fwd_ret"]
             decile_table = decile_spread(scores, fwd)
             ic_summary = {
                 "hit_rate": hit_rate(scores, fwd),

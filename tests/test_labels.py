@@ -54,3 +54,39 @@ def test_no_label_at_end_of_history():
     # last 5 rows per symbol must be NaN (no future close yet)
     end = fwd.groupby(level="symbol").tail(5)
     assert end["fwd_ret"].isna().all()
+
+
+def _dies_early() -> pd.DataFrame:
+    """AAA trades 60 days; DEAD stops after day 20 (a delisting); HALT misses days 30-32."""
+    df = _ramp_prices().iloc[0:0]
+    dates = pd.bdate_range("2024-01-02", periods=60)
+    rows = [{"date": d, "symbol": "AAA", "adj_close": 100.0} for d in dates]
+    rows += [{"date": d, "symbol": "DEAD", "adj_close": 50.0} for d in dates[:20]]
+    rows += [
+        {"date": d, "symbol": "HALT", "adj_close": 10.0 if i < 30 else 12.0}
+        for i, d in enumerate(dates)
+        if not 30 <= i <= 32
+    ]
+    return pd.concat([df, pd.DataFrame(rows)])
+
+
+def test_a_stock_that_delists_inside_the_window_takes_the_delisting_return():
+    df = _dies_early()
+    fwd = compute_forward_returns(df, horizon=5, delisting_return=-0.30)["fwd_ret"]
+    dead = fwd.xs("DEAD", level="symbol")
+    assert np.isclose(dead.iloc[19], np.log(0.70))  # last day: everything after is the delisting
+    assert np.isclose(dead.iloc[14], 0.0)  # window ends on the last traded day: still alive
+
+
+def test_without_a_delisting_return_the_dead_stock_has_no_label():
+    fwd = compute_forward_returns(_dies_early(), horizon=5)["fwd_ret"]
+    assert fwd.xs("DEAD", level="symbol").iloc[15:].isna().all()
+
+
+def test_a_short_halt_carries_the_last_price_and_uses_the_market_calendar():
+    fwd = compute_forward_returns(_dies_early(), horizon=5, delisting_return=-0.30)["fwd_ret"]
+    halt = fwd.xs("HALT", level="symbol")
+    dates = pd.bdate_range("2024-01-02", periods=60)
+    assert np.isclose(halt.loc[dates[25]], 0.0)  # day 30 is halted: last traded price carries
+    assert np.isclose(halt.loc[dates[28]], np.log(12.0 / 10.0))  # day 33 trades again at 12
+    assert dates[30] not in halt.index  # no label on a day the stock didn't trade

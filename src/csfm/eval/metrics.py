@@ -6,6 +6,8 @@ These are the inputs for the run-level report renderer in
 
 from __future__ import annotations
 
+from typing import cast
+
 import numpy as np
 import pandas as pd
 
@@ -18,18 +20,19 @@ def decile_spread(scores: pd.Series, fwd_returns: pd.Series, n_deciles: int = 10
     Returns a long-form DataFrame with columns ``[date, decile, mean_ret, n]``
     and a ``spread = top - bottom`` row added per date as ``decile = -1``.
     """
-    df = pd.concat([scores.rename("score"), fwd_returns.rename("y")], axis=1).dropna()
-    if df.empty:
+    joined = pd.concat([scores.rename("score"), fwd_returns.rename("y")], axis=1).dropna()
+    if joined.empty:
         return pd.DataFrame(columns=["date", "decile", "mean_ret", "n"])
 
     def _per_date(g: pd.DataFrame) -> pd.DataFrame:
         if len(g) < n_deciles:
             return pd.DataFrame(columns=["decile", "mean_ret", "n"])
         bins = pd.qcut(g["score"].rank(method="first"), n_deciles, labels=False, duplicates="drop")
-        out = (
+        out = cast(
+            pd.DataFrame,
             g.assign(decile=bins)
             .groupby("decile", as_index=False)["y"]
-            .agg(mean_ret="mean", n="size")
+            .agg(mean_ret="mean", n="size"),
         )
         spread = pd.DataFrame(
             [
@@ -42,7 +45,7 @@ def decile_spread(scores: pd.Series, fwd_returns: pd.Series, n_deciles: int = 10
         )
         return pd.concat([out, spread], ignore_index=True)
 
-    return df.groupby(level="date", group_keys=True).apply(_per_date).reset_index()
+    return joined.groupby(level="date", group_keys=True).apply(_per_date).reset_index()
 
 
 def hit_rate(scores: pd.Series, fwd_returns: pd.Series) -> float:

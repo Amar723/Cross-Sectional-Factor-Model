@@ -1,48 +1,61 @@
-# Cross-Sectional Factor Model — main configuration
+# Cross-Sectional Factor Model — main configuration (ASX small caps)
 # Override any field via env vars: CSFM_<SECTION>__<KEY> (double underscore for nesting)
 
 universe:
-  name: russell3000
+  name: asx_ex_asx100         # listed companies outside the S&P/ASX 100
+  currency: AUD
   start_date: "2009-01-01"   # extra year of buffer for 252d rolling features
-  end_date: "2025-12-31"
-  benchmark_symbol: SPY
+  end_date: "2026-11-30"
+  # S&P/ASX Small Ordinaries; `csfm ingest asx-prices` stores eodhd.benchmark_code under this name
+  benchmark_symbol: XSO
   rebalance_freq: W-MON       # weekly rebalance, Monday
-  subset_top_n_by_adv: 300    # AV-curated subset for fundamentals/news/insider
-  subset_lookback_days: 60    # ADV computation window
-  subset_refresh_freq: Q       # quarterly subset refresh
-  min_price_usd: 5.0           # microcap filter
-  min_adv_usd: 1_000_000       # liquidity filter
+  # QSM-3 point-in-time universe. All AUD. Reasoning: docs/asx_universe.md
+  pit:
+    exclude_top_n_by_mcap: 100        # stand-in for "outside the S&P/ASX 100"
+    index_rank_buffer: 10
+    position_size: 2_000_000          # ASSUMED per-name position, not a Datt figure
+    max_position_pct_of_mcap: 0.02    # => min market cap = 2m / 0.02 = A$100m
+    max_participation: 0.15           # 15% of median daily value traded
+    max_days_to_build: 10             # => min median daily value = 2m / (0.15*10) = A$1.33m
+    min_price: 0.50
+    min_listing_days: 120
+    adv_lookback_days: 60
+    min_traded_days_frac: 0.8
+    max_days_since_trade: 5
+    min_eligible_names: 60
+    exclude_pre_revenue_resources_biotech: true
+    pre_revenue_threshold: 1_000_000
+    apply_to_features: true
+  delisting_spot_check: [DSH, ARI_OLD, VAH, HSO, SRX, AIO, FXJ]   # EODHD suffixes reused codes with _OLD; DSH, AIO absent from EODHD
+  delisting_spot_check_min: 5
 
 splits:
-  train_start: "2010-01-01"
+  train_start: "2018-01-01"   # EODHD share counts are survivors-only before 2018 (docs/asx_universe.md)
   train_end: "2020-12-31"
   test_start: "2021-01-01"
-  test_end: "2025-12-31"
+  test_end: "2026-11-30"
 
 data:
   root_dir: data
   cache_dir: data/cache
   prices_dir: data/prices
   fundamentals_dir: data/fundamentals
-  news_dir: data/news
-  insider_dir: data/insider
   features_dir: data/features
   duckdb_path: data/csfm.duckdb
+  security_master_path: data/security_master.parquet
+  audit_path: data/audit_asx.json
+  universe_counts_path: data/universe_pit_counts.csv
 
-alpha_vantage:
-  api_key_env: ALPHAVANTAGE_API_KEY
-  base_url: https://www.alphavantage.co/query
-  # Tier-aware throttle. Free tier defaults shown.
-  requests_per_minute: 5
-  requests_per_day: 25
-  retry_attempts: 5
+eodhd:                         # ASX prices + fundamentals (set EODHD_API_KEY)
+  api_key_env: EODHD_API_KEY
+  base_url: https://eodhd.com/api
+  exchange_code: AU            # confirmed live 2026-12-03
+  benchmark_code: AXSO.INDX    # S&P/ASX Small Ordinaries; stored as universe.benchmark_symbol
+  min_interval_seconds: 0.05
+  retry_attempts: 4
   retry_backoff_seconds: 2.0
-  cache_ttl_days: 30          # re-pull endpoints older than this
-
-yfinance:
-  batch_size: 100
-  threads: 8
-  retries: 3
+  cache_ttl_days: 36500        # subscription cancelled after the Dec-2026 download: the saved replies are the source
+  timeout_seconds: 60
 
 factors:
   winsorize_pct: [0.01, 0.99]
@@ -50,7 +63,11 @@ factors:
   sector_neutralize: true
   mcap_neutralize: true
   fillna_neutral: true        # impute to 0 after z-scoring
-  fundamental_publication_lag_days: 90
+  fundamental_publication_lag_days: 90   # fallback only when a row has no report date
+  statement_frequency: annual            # EODHD ASX half-years reconcile to the audited year only ~62% of the time (docs/asx_universe.md)
+  use_report_dates: true                 # value visible from its report date, not period end
+  report_date_buffer_days: 1
+  statement_currency: AUD
 
 cv:
   n_splits: 5
@@ -60,6 +77,9 @@ cv:
 label:
   forward_horizon_days: 5      # 5-day forward return = 1 week
   cross_sectional_demean: true
+  # EODHD gives no delisting reason, so every ASX delisting gets Shumway's (1997) -30%:
+  # conservative for takeovers, generous for failures. A sensitivity knob, not a fact.
+  delisting_return: -0.30
   winsorize_pct: [0.01, 0.99]
 
 models:
@@ -112,7 +132,7 @@ costs:
 
 reporting:
   output_dir: reports
-  benchmark: SPY
+  benchmark: XSO
   risk_free_rate: 0.02
 
 logging:
