@@ -1,19 +1,22 @@
-"""Weekly long-short backtest engine.
+"""Backtest engine.
 
-Two construction modes:
+Three ways to turn scores into weights on each rebalance date:
 
-* ``decile`` -- equal-weighted long-top-decile / short-bottom-decile
-* ``cvxpy``  -- the optimiser in :mod:`csfm.portfolio.optimizer` (Phase 6)
+* ``top_n``  -- long-only, equal weight, the ``portfolio.top_n`` best scores (default)
+* ``decile`` -- equal-weighted long top-decile / short bottom-decile
+* ``cvxpy``  -- the optimiser in :mod:`csfm.portfolio.optimizer`
 
-PnL = sum( w_t * fwd_return_{t} ) - transaction costs - short-borrow,
-sampled at the rebalance frequency. Weights are rebalanced weekly on the
-``rebalance_freq`` cadence configured in ``conf/config.yaml``.
+Rebalance dates are the dates the model scored. Each book is held to the next
+rebalance and earns the holding-period return (delisted names take
+``label.delisting_return``), less transaction costs and, for shorts, borrow.
+Results are reported against the benchmark (``universe.benchmark_symbol``).
 """
 
 from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 from typing import Literal, cast
 
@@ -25,13 +28,13 @@ from ..data.store import load_prices
 from ..data.universe import build_universe
 from ..logging_setup import get_logger
 from ..ml.ensemble import load_ensemble_scores
-from ..ml.labels import compute_forward_returns
+from ..ml.labels import holding_returns
 from ..ml.lgbm_ranker import load_lgbm_scores
 from .costs import apply_costs, corwin_schultz_spread_bps
 
 log = get_logger(__name__)
 
-OptimizerKind = Literal["decile", "cvxpy"]
+OptimizerKind = Literal["top_n", "decile", "cvxpy"]
 
 
 @dataclass
@@ -41,13 +44,10 @@ class BacktestResult:
     summary: dict
 
 
-def _resolve_rebalance_dates(prices: pd.DataFrame, freq: str) -> pd.DatetimeIndex:
-    cal = pd.DatetimeIndex(np.sort(prices["date"].unique()))
-    rebal = pd.date_range(cal.min(), cal.max(), freq=freq)
-    snapped = pd.DatetimeIndex(
-        [cal[int(cal.searchsorted(d, side="left"))] for d in rebal if d <= cal.max()]
-    )
-    return snapped.unique()
+def _top_n_weights(scores_t: pd.Series, n: int) -> pd.Series:
+    """Long-only, equal weight across the ``n`` highest scores."""
+    top = scores_t.dropna().nlargest(n)
+    return pd.Series(1.0 / len(top), index=top.index) if len(top) else pd.Series(dtype=float)
 
 
 def _decile_weights(
@@ -112,16 +112,16 @@ def _load_betas(s: Settings, prices: pd.DataFrame) -> pd.Series:
     return pd.Series(out, name="beta")
 
 
-def _short_borrow_cost(w: pd.Series, s: Settings) -> float:
-    """Borrow fee on the short book over one holding period: a cost, so >= 0."""
+def _short_borrow_cost(w: pd.Series, s: Settings, years: float) -> float:
+    """Borrow fee on the short book over a holding period of ``years``: a cost, so >= 0."""
     short_gross = float(w.clip(upper=0).abs().sum())
-    return short_gross * (s.costs.short_borrow_bps / 1e4) * (s.label.forward_horizon_days / 252.0)
+    return short_gross * (s.costs.short_borrow_bps / 1e4) * years
 
 
 def run_backtest(
     s: Settings,
     run_id: str = "default",
-    optimizer: OptimizerKind = "decile",
+    optimizer: OptimizerKind = "top_n",
     score_source: str = "auto",
 ) -> dict:
     """End-to-end backtest using stored model scores.
@@ -143,10 +143,6 @@ def run_backtest(
     sectors = universe.set_index("symbol")["sector"]
     betas = _load_betas(s, prices) if optimizer == "cvxpy" else pd.Series(dtype=float)
 
-    fwd = compute_forward_returns(prices, s.label.forward_horizon_days, s.label.delisting_return)[
-        "fwd_ret"
-    ]
-
     # Cost inputs, smoothed over 20 days (single-day Corwin-Schultz and volume are too noisy).
     px = prices.sort_values(["symbol", "date"]).copy()
     by_sym = px.groupby("symbol")
@@ -163,20 +159,21 @@ def run_backtest(
     )
     px = px.set_index("date").sort_index()
 
-    rebals = _resolve_rebalance_dates(prices, s.universe.rebalance_freq)
+    rebals = pd.DatetimeIndex(np.sort(scores.index.get_level_values("date").unique()))
     rebals = rebals[
         (rebals >= pd.Timestamp(s.splits.test_start)) & (rebals <= pd.Timestamp(s.splits.test_end))
     ]
+    hold = holding_returns(prices, rebals, s.label.delisting_return)
+    bench_sym = s.universe.benchmark_symbol
 
     weight_rows: list[pd.DataFrame] = []
     pnl_rows: list[dict] = []
     prev_w: pd.Series = pd.Series(dtype=float)
-    for d in rebals:
-        try:
-            sc_t = scores.xs(d, level="date")
-        except KeyError:
-            continue
-        if optimizer == "decile":
+    for d, d_next in pairwise(rebals):
+        sc_t = scores.xs(d, level="date")
+        if optimizer == "top_n":
+            w = _top_n_weights(sc_t, s.portfolio.top_n)
+        elif optimizer == "decile":
             w = _decile_weights(
                 sc_t,
                 long_q=s.portfolio.long_quantile,
@@ -191,26 +188,29 @@ def run_backtest(
         if w.empty:
             continue
 
-        try:
-            r_fwd = fwd.xs(d, level="date").reindex(w.index).fillna(0.0)
-        except KeyError:
+        r_all = hold.xs(d, level="date") if d in hold.index.get_level_values("date") else None
+        if r_all is None:
             continue
-
-        prev_aligned = prev_w.reindex(w.index).fillna(0.0)
-        gross_pnl = float((w * r_fwd).sum())
+        r_hold = r_all.reindex(w.index)
+        names = w.index.union(prev_w.index)
+        prev_aligned = prev_w.reindex(names).fillna(0.0)
+        w_all = w.reindex(names).fillna(0.0)
+        gross_pnl = float((w * r_hold.fillna(0.0)).sum())
         px_today = px.loc[[d]] if d in px.index else None
-        cost_bps = apply_costs(s, prev_aligned, w, px_today)
-        short_borrow = _short_borrow_cost(w, s)
+        cost_bps = apply_costs(s, prev_aligned, w_all, px_today)
+        short_borrow = _short_borrow_cost(w, s, (d_next - d).days / 365.25)
         net_pnl = gross_pnl - cost_bps - short_borrow
 
         pnl_rows.append(
             {
                 "date": d,
+                "bench": float(r_all.get(bench_sym, np.nan)),
+                "n_no_return": int(r_hold.isna().sum()),
                 "gross_pnl": gross_pnl,
                 "cost": cost_bps,
                 "short_borrow": short_borrow,
                 "net_pnl": net_pnl,
-                "turnover": float((w - prev_aligned).abs().sum()),
+                "turnover": float((w_all - prev_aligned).abs().sum()),
                 "n_long": int((w > 0).sum()),
                 "n_short": int((w < 0).sum()),
             }
@@ -223,15 +223,56 @@ def run_backtest(
     )
     weights = pd.concat(weight_rows) if weight_rows else pd.DataFrame()
 
-    summary = _summarise(pnl, freq_days=s.label.forward_horizon_days, rf=s.reporting.risk_free_rate)
-    summary.update({"run_id": run_id, "optimizer": optimizer, "n_rebalances": len(pnl)})
+    ppy = _periods_per_year(pnl.index)
+    summary = _summarise(pnl, freq_days=252 / ppy, rf=s.reporting.risk_free_rate)
+    summary.update(_vs_benchmark(pnl, ppy))
+    summary.update(
+        {
+            "run_id": run_id,
+            "optimizer": optimizer,
+            "n_rebalances": len(pnl),
+            "periods_per_year": ppy,
+        }
+    )
 
     out = _persist_backtest(s, run_id, pnl, weights, summary)
     log.info("Backtest summary: %s", json.dumps(summary, indent=2, default=str))
     return {**summary, "outputs_dir": str(out)}
 
 
-def _summarise(pnl: pd.DataFrame, freq_days: int = 5, rf: float = 0.02) -> dict:
+def _periods_per_year(dates: pd.Index) -> float:
+    """Rebalances per year, from the spacing of the rebalance dates (12 for monthly)."""
+    d = pd.DatetimeIndex(dates)
+    if len(d) < 2:
+        return 12.0
+    mean_gap_days = float(np.mean((d[1:] - d[:-1]).total_seconds())) / 86400
+    return 365.25 / mean_gap_days
+
+
+def _vs_benchmark(pnl: pd.DataFrame, ppy: float) -> dict:
+    """Compound growth, excess return, tracking error and hit rate against the benchmark."""
+    if pnl.empty or "bench" not in pnl or pnl["bench"].isna().all():
+        return {}
+    both = pnl[["net_pnl", "bench"]].dropna().astype(float)
+    r, b = both["net_pnl"], both["bench"]
+    years = len(both) / ppy
+    cagr, bench_cagr = (float(np.prod(1.0 + x.to_numpy()) ** (1 / years) - 1) for x in (r, b))
+    excess = r - b
+    te = float(excess.std() * np.sqrt(ppy))
+    bench_eq = (1.0 + b).cumprod()
+    return {
+        "cagr": cagr,
+        "bench_cagr": bench_cagr,
+        "excess_cagr": cagr - bench_cagr,
+        "tracking_error": te,
+        "information_ratio": float(excess.mean() * ppy / te) if te > 0 else float("nan"),
+        "hit_rate_vs_bench": float((excess > 0).mean()),
+        "bench_max_dd": float((bench_eq / bench_eq.cummax() - 1.0).min()),
+        "avg_cost": float(pnl["cost"].mean()) if "cost" in pnl else float("nan"),
+    }
+
+
+def _summarise(pnl: pd.DataFrame, freq_days: float = 5, rf: float = 0.02) -> dict:
     if pnl.empty:
         return {
             "sharpe": float("nan"),

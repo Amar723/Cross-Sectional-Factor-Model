@@ -105,7 +105,12 @@ def render_report(s: Settings, run_id: str = "default") -> Path:
                 "n_dates": int(scores.groupby(level="date").ngroups),
             }
 
-    ann = annualised(pnl, periods_per_year=252 / max(1, s.label.forward_horizon_days))
+    # the backtest's own rebalance spacing, so report and summary annualise the same way
+    ann = annualised(
+        pnl,
+        periods_per_year=float(summary.get("periods_per_year", 12.0)),
+        rf=s.reporting.risk_free_rate,
+    )
     turn = turnover_stats(weights)
 
     md_path = out / "report.md"

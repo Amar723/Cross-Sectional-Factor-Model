@@ -7,9 +7,9 @@ integer relevance grade by 5-quantile bucketing of the cross-sectional
 forward return.
 
 The training loop uses :class:`csfm.ml.cv.PurgedKFold` so a parameter set
-is scored on out-of-fold mean test NDCG@50 (or Spearman IC if you swap it
-out). The best-of-Optuna model is then re-fit on the full training
-window and persisted.
+is scored on out-of-fold rank IC within the training window. Out-of-sample
+scores then come from a walk-forward: one refit per test year, each on labels
+fully known before that year (see :func:`_walk_forward`).
 """
 
 from __future__ import annotations
@@ -224,25 +224,10 @@ def train_lgbm(
     else:
         best_cv = _purged_cv_score(base, train_ds, cv)
 
-    # Final fit: re-fit on the full train window using a tail-of-train as eval.
-    n = len(train_ds.dates)
-    cut = int(0.85 * n)
-    Xt = train_ds.X.iloc[:cut].sort_index(level=["date", "symbol"])
-    yt = train_ds.y.iloc[:cut].sort_index(level=["date", "symbol"])
-    dt = pd.DatetimeIndex(train_ds.dates[:cut]).sort_values()
-    Xv = train_ds.X.iloc[cut:].sort_index(level=["date", "symbol"])
-    yv = train_ds.y.iloc[cut:].sort_index(level=["date", "symbol"])
-    dv = pd.DatetimeIndex(train_ds.dates[cut:]).sort_values()
-    model, _ = _fit_one(best_params, Xt, yt, dt, Xv, yv, dv)
-
-    # OOS evaluation on the test window.
+    # Out-of-sample scores: walk forward through the test window, refitting each year.
+    model, s_test = _walk_forward(s, ds, best_params)
     test_metrics: dict[str, float] = {}
-    if not test_ds.X.empty:
-        s_test = pd.Series(
-            model.predict(test_ds.X, num_iteration=getattr(model, "best_iteration_", None)),
-            index=test_ds.X.index,
-            name="score",
-        )
+    if not s_test.empty:
         ic = daily_rank_ic(s_test, test_ds.y)
         test_metrics = {
             "test_ic_mean": float(ic.mean()) if len(ic) else float("nan"),
@@ -270,6 +255,54 @@ def train_lgbm(
     }
 
 
+def _fit_on(params: dict[str, Any], ds: TrainingDataset, mask: np.ndarray) -> lgb.LGBMRanker:
+    """Fit on the masked rows; the last 15% of their dates is the early-stopping set."""
+    dates = pd.DatetimeIndex(ds.dates[mask])
+    uniq = dates.unique().sort_values()
+    cut = uniq[min(len(uniq) - 1, int(0.85 * len(uniq)))]
+    fit, val = mask & (ds.dates < cut), mask & (ds.dates >= cut)
+    model, _ = _fit_one(
+        params,
+        ds.X.loc[fit],
+        ds.y.loc[fit],
+        pd.DatetimeIndex(ds.dates[fit]),
+        ds.X.loc[val],
+        ds.y.loc[val],
+        pd.DatetimeIndex(ds.dates[val]),
+    )
+    return model
+
+
+def _walk_forward(
+    s: Settings, ds: TrainingDataset, params: dict[str, Any]
+) -> tuple[lgb.LGBMRanker, pd.Series]:
+    """Score each test year with a model fitted only on labels fully known before it.
+
+    A row dated ``t`` has a label ending about ``cv.purge_horizon_days`` later, so a
+    model scoring from ``lo`` trains on rows with ``t + purge < lo`` (expanding
+    window from ``splits.train_start``). This is how the model would have run live.
+    """
+    span = pd.Timedelta(days=s.cv.purge_horizon_days)
+    t0, t1 = pd.Timestamp(s.splits.test_start), pd.Timestamp(s.splits.test_end)
+    dates = pd.DatetimeIndex(ds.dates)
+    model: lgb.LGBMRanker | None = None
+    parts: list[pd.Series] = []
+    for year in range(t0.year, t1.year + 1):
+        lo, hi = max(t0, pd.Timestamp(year, 1, 1)), min(t1, pd.Timestamp(year, 12, 31))
+        known = np.asarray((dates >= pd.Timestamp(s.splits.train_start)) & (dates + span < lo))
+        rows = np.asarray((dates >= lo) & (dates <= hi))
+        if not rows.any() or len(dates[known].unique()) < 2:
+            continue
+        model = _fit_on(params, ds, known)
+        X = ds.X.loc[rows]
+        pred = model.predict(X, num_iteration=getattr(model, "best_iteration_", None))
+        parts.append(pd.Series(pred, index=X.index, name="score"))
+        log.info("Walk-forward %d: fit on %d rows, scored %d", year, int(known.sum()), len(X))
+    if model is None:
+        raise RuntimeError("No walk-forward year had both training history and test rows.")
+    return model, pd.concat(parts)
+
+
 def _persist_lgbm(s: Settings, run_id: str, art: LGBMArtifacts) -> Path:
     out = _run_dir(s, run_id)
     art.model.booster_.save_model(str(out / "lgbm.txt"))
@@ -284,9 +317,9 @@ def _persist_lgbm(s: Settings, run_id: str, art: LGBMArtifacts) -> Path:
 
 def _persist_scores(s: Settings, run_id: str, scores: pd.Series) -> Path:
     out = _run_dir(s, run_id)
-    df = scores.reset_index().rename(columns={0: "score"})
-    df["date"] = pd.to_datetime(df["date"])
-    df.to_parquet(out / "scores_lgbm.parquet", index=False)
+    frame = scores.reset_index().rename(columns={0: "score"})
+    frame["date"] = pd.to_datetime(frame["date"])
+    frame.to_parquet(out / "scores_lgbm.parquet", index=False)
     return out / "scores_lgbm.parquet"
 
 
@@ -301,6 +334,6 @@ def load_lgbm_scores(s: Settings, run_id: str) -> pd.Series:
     p = _run_dir(s, run_id) / "scores_lgbm.parquet"
     if not p.exists():
         return pd.Series(dtype=float, name="score")
-    df = pd.read_parquet(p)
-    df["date"] = pd.to_datetime(df["date"])
-    return df.set_index(["date", "symbol"])["score"].rename("score")
+    frame = pd.read_parquet(p)
+    frame["date"] = pd.to_datetime(frame["date"])
+    return frame.set_index(["date", "symbol"])["score"].rename("score")

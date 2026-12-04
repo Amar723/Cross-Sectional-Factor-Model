@@ -294,6 +294,7 @@ class ModelsCfg(BaseModel):
 
 
 class PortfolioCfg(BaseModel):
+    top_n: int = 20  # long-only book size for the top_n construction
     long_quantile: float = 0.9
     short_quantile: float = 0.1
     gross_leverage: float = 2.0

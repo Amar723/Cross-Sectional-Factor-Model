@@ -80,3 +80,40 @@ def test_purged_cv_returns_finite_score(tmp_settings):
     cv = PurgedKFold(n_splits=3, purge_horizon_days=5, embargo_pct=0.02)
     score = _purged_cv_score(p, ds, cv)
     assert np.isfinite(score)
+
+
+def test_walk_forward_only_trains_on_labels_finished_before_each_year(tmp_settings, monkeypatch):
+    from csfm.ml import lgbm_ranker
+    from csfm.ml.dataset import TrainingDataset
+
+    s = tmp_settings
+    s.cv.purge_horizon_days = 190
+    s.splits.train_start, s.splits.test_start, s.splits.test_end = (
+        "2018-01-01",
+        "2021-01-01",
+        "2022-12-31",
+    )
+    dates = pd.date_range("2018-01-01", "2022-12-01", freq="MS")
+    idx = pd.MultiIndex.from_product([dates, ["A", "B"]], names=["date", "symbol"])
+    ds = TrainingDataset(
+        X=pd.DataFrame({"f": np.arange(len(idx), dtype=float)}, index=idx),
+        y=pd.Series(0.0, index=idx),
+        dates=pd.DatetimeIndex(idx.get_level_values("date")),
+        feature_cols=["f"],
+    )
+    fitted: list[pd.DatetimeIndex] = []
+
+    class Stub:
+        def predict(self, X, num_iteration=None):
+            return np.zeros(len(X))
+
+    def fake_fit(params, ds_, mask):
+        fitted.append(pd.DatetimeIndex(ds_.dates[mask]))
+        return Stub()
+
+    monkeypatch.setattr(lgbm_ranker, "_fit_on", fake_fit)
+    _, scores = lgbm_ranker._walk_forward(s, ds, {})
+    assert len(fitted) == 2  # one refit per test year
+    for year, train_dates in zip((2021, 2022), fitted, strict=True):
+        assert train_dates.max() + pd.Timedelta(days=190) < pd.Timestamp(year, 1, 1)
+    assert scores.index.get_level_values("date").min() == pd.Timestamp("2021-01-01")

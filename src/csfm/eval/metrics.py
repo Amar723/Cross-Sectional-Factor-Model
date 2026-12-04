@@ -100,12 +100,12 @@ def drawdown(pnl: pd.Series) -> pd.Series:
     return eq / eq.cummax() - 1.0
 
 
-def annualised(pnl: pd.Series, periods_per_year: float = 50.4) -> dict[str, float]:
+def annualised(pnl: pd.Series, periods_per_year: float = 50.4, rf: float = 0.0) -> dict[str, float]:
     if pnl.empty:
         return {"ann_return": float("nan"), "ann_vol": float("nan"), "sharpe": float("nan")}
     r = pnl.dropna()
     ar = float(r.mean() * periods_per_year)
     av = float(r.std() * np.sqrt(periods_per_year))
-    sharpe = float(ar / av) if av > 0 else float("nan")
+    sharpe = float((ar - rf) / av) if av > 0 else float("nan")  # same convention as the backtest
     dd = float(drawdown(r).min())
     return {"ann_return": ar, "ann_vol": av, "sharpe": sharpe, "max_drawdown": dd}

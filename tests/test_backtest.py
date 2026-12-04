@@ -7,9 +7,11 @@ import pandas as pd
 
 from csfm.portfolio.backtest import (
     _decile_weights,
-    _resolve_rebalance_dates,
+    _periods_per_year,
     _short_borrow_cost,
     _summarise,
+    _top_n_weights,
+    _vs_benchmark,
 )
 from csfm.portfolio.costs import apply_costs, corwin_schultz_spread_bps
 
@@ -29,13 +31,27 @@ def test_decile_weights_respects_per_name_cap():
     assert w.abs().max() <= 0.10 + 1e-9
 
 
-def test_resolve_rebalance_dates_within_calendar():
-    dates = pd.bdate_range("2024-01-02", "2024-04-30")
-    prices = pd.DataFrame({"date": dates, "symbol": "AAA"})
-    rebals = _resolve_rebalance_dates(prices, "W-MON")
-    assert (rebals >= dates.min()).all()
-    assert (rebals <= dates.max()).all()
-    assert len(rebals) > 5
+def test_top_n_is_long_only_equal_weight():
+    scores = pd.Series({"A": 3.0, "B": 2.0, "C": 1.0, "D": np.nan})
+    w = _top_n_weights(scores, 2)
+    assert w.to_dict() == {"A": 0.5, "B": 0.5}
+    assert _top_n_weights(scores, 10).sum() == 1.0  # fewer names than n: all of them
+
+
+def test_monthly_rebalances_are_twelve_a_year():
+    dates = pd.date_range("2021-01-01", "2023-01-01", freq="MS")
+    assert np.isclose(_periods_per_year(dates), 12.0, rtol=0.01)
+
+
+def test_benchmark_relative_summary():
+    pnl = pd.DataFrame(
+        {"net_pnl": [0.02, 0.01, 0.03, -0.01], "bench": [0.01, 0.01, 0.01, 0.01], "cost": 0.001},
+        index=pd.date_range("2021-01-01", periods=4, freq="MS"),
+    )
+    out = _vs_benchmark(pnl, ppy=12.0)
+    assert out["hit_rate_vs_bench"] == 0.5
+    assert out["excess_cagr"] > 0  # the portfolio compounds ahead of a flat 1%/month
+    assert out["tracking_error"] > 0
 
 
 def test_summarise_handles_empty():
@@ -107,10 +123,7 @@ def test_corwin_schultz_handles_degenerate_input():
 
 def test_short_borrow_is_a_cost_not_a_credit(tmp_settings):
     w = pd.Series({"L": 0.5, "S1": -0.3, "S2": -0.2})
-    fee = _short_borrow_cost(w, tmp_settings)
-    s = tmp_settings
+    fee = _short_borrow_cost(w, tmp_settings, years=1 / 12)
     assert fee > 0
-    assert np.isclose(
-        fee, 0.5 * s.costs.short_borrow_bps / 1e4 * s.label.forward_horizon_days / 252
-    )
-    assert _short_borrow_cost(pd.Series({"L": 1.0}), tmp_settings) == 0.0
+    assert np.isclose(fee, 0.5 * tmp_settings.costs.short_borrow_bps / 1e4 / 12)
+    assert _short_borrow_cost(pd.Series({"L": 1.0}), tmp_settings, years=1 / 12) == 0.0

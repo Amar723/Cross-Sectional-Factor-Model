@@ -55,6 +55,43 @@ def compute_forward_returns(
     return stacked[traded].rename("fwd_ret").to_frame().rename_axis(["date", "symbol"])
 
 
+def holding_returns(
+    prices: pd.DataFrame,
+    dates: pd.DatetimeIndex,
+    delisting_return: float | None = None,
+) -> pd.Series:
+    """Simple return from each date in ``dates`` to the next one, per (date, symbol).
+
+    What a portfolio rebalanced on ``dates`` earns. Same rules as
+    :func:`compute_forward_returns`: a halt carries the last price; a stock that
+    delists before the next date earns its last traded price plus
+    ``delisting_return`` (NaN without one). The last date has no next, so no row.
+    """
+    px = prices[["date", "symbol", "adj_close"]].drop_duplicates(["date", "symbol"], keep="last")
+    wide = px.pivot(index="date", columns="symbol", values="adj_close").sort_index()  # noqa: PD010
+    filled = wide.ffill()
+    dates = pd.DatetimeIndex(sorted(set(dates) & set(wide.index)))
+    if len(dates) < 2:
+        return pd.Series(dtype=float, name="ret")
+    last = np.asarray(wide.notna().iloc[::-1].idxmax(), dtype="datetime64[ns]")
+    ends = np.asarray(dates[1:], dtype="datetime64[ns]")
+    start = filled.loc[dates[:-1]].to_numpy()
+    end = filled.loc[dates[1:]].to_numpy()
+    log_ret = np.log(end / start)
+    alive = ends[:, None] <= last[None, :]
+    if delisting_return is None:
+        log_ret = np.where(alive, log_ret, np.nan)
+    else:
+        cal_end = np.asarray(wide.index, dtype="datetime64[ns]")[-1]
+        died = (last < cal_end - np.timedelta64(STALE_DAYS, "D"))[None, :]
+        log_ret = np.where(
+            alive, log_ret, np.where(died, log_ret + np.log1p(delisting_return), np.nan)
+        )
+    out = pd.DataFrame(np.expm1(log_ret), index=dates[:-1], columns=wide.columns)
+    stacked = cast(pd.Series, out.stack(future_stack=True))  # noqa: PD013
+    return stacked.dropna().rename("ret").rename_axis(["date", "symbol"])
+
+
 def compute_labels(s: Settings, prices: pd.DataFrame) -> pd.Series:
     """Cross-sectionally demeaned, winsorised forward returns.
 

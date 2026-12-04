@@ -40,6 +40,7 @@ def test_label_cross_sectionally_demeaned_sums_to_zero():
 def test_label_winsorisation_clips_tails():
     df = _ramp_prices()
     s = load_settings()
+    s.label.forward_horizon_days = 5  # the ramp is 30 days long
     s.label.winsorize_pct = (0.10, 0.90)
     labels = compute_labels(s, df).dropna()
     # winsorisation should bring max <= 90th pct of original
@@ -90,3 +91,16 @@ def test_a_short_halt_carries_the_last_price_and_uses_the_market_calendar():
     assert np.isclose(halt.loc[dates[25]], 0.0)  # day 30 is halted: last traded price carries
     assert np.isclose(halt.loc[dates[28]], np.log(12.0 / 10.0))  # day 33 trades again at 12
     assert dates[30] not in halt.index  # no label on a day the stock didn't trade
+
+
+def test_holding_returns_run_rebalance_to_rebalance_and_charge_delistings():
+    from csfm.ml.labels import holding_returns
+
+    days = pd.bdate_range("2024-01-01", periods=60)
+    rows = [{"date": d, "symbol": "UP", "adj_close": 100.0 + i} for i, d in enumerate(days)]
+    rows += [{"date": d, "symbol": "DEAD", "adj_close": 10.0} for d in days[:25]]
+    rebal = pd.DatetimeIndex([days[0], days[20], days[40]])
+    r = holding_returns(pd.DataFrame(rows), rebal, delisting_return=-0.30)
+    assert np.isclose(r.loc[(days[0], "UP")], 120.0 / 100.0 - 1)
+    assert np.isclose(r.loc[(days[20], "DEAD")], 0.70 - 1)  # delisted mid-period
+    assert (days[40], "UP") not in r.index  # last rebalance: nothing to hold to

@@ -8,7 +8,7 @@ universe:
   end_date: "2026-11-30"
   # S&P/ASX Small Ordinaries; `csfm ingest asx-prices` stores eodhd.benchmark_code under this name
   benchmark_symbol: XSO
-  rebalance_freq: W-MON       # weekly rebalance, Monday
+  rebalance_freq: BMS         # monthly: first trading day of each month (Datt holds for months)
   # QSM-3 point-in-time universe. All AUD. Reasoning: docs/asx_universe.md
   pit:
     exclude_top_n_by_mcap: 100        # stand-in for "outside the S&P/ASX 100"
@@ -72,10 +72,10 @@ factors:
 cv:
   n_splits: 5
   embargo_pct: 0.01
-  purge_horizon_days: 5
+  purge_horizon_days: 190     # calendar days a label spans (126 trading days ~ 183) plus margin
 
 label:
-  forward_horizon_days: 5      # 5-day forward return = 1 week
+  forward_horizon_days: 126    # 6-month forward return (trading days)
   cross_sectional_demean: true
   # EODHD gives no delisting reason, so every ASX delisting gets Shumway's (1997) -30%:
   # conservative for takeovers, generous for failures. A sensitivity knob, not a fact.
@@ -116,6 +116,7 @@ models:
       tft: 0.4
 
 portfolio:
+  top_n: 20                    # `csfm backtest` default: long-only, equal weight, top 20
   long_quantile: 0.9
   short_quantile: 0.1
   gross_leverage: 2.0          # |long| + |short| = 2x

@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 
 from ..config import Settings
+from ..data.asx.universe import rebalance_dates
 from ..data.store import load_prices
 from ..factors.pipeline import load_features
 from ..logging_setup import get_logger
@@ -30,7 +31,7 @@ class TrainingDataset:
 
 
 def build_dataset(s: Settings, drop_benchmark: bool = True) -> TrainingDataset:
-    """Join features with labels, drop NaN labels, and sort by date.
+    """Join features with labels, keep rebalance dates, drop NaN labels, sort by date.
 
     Returns
     -------
@@ -48,6 +49,12 @@ def build_dataset(s: Settings, drop_benchmark: bool = True) -> TrainingDataset:
 
     if drop_benchmark and s.universe.benchmark_symbol in panel.index.get_level_values("symbol"):
         panel = panel.drop(s.universe.benchmark_symbol, level="symbol")
+
+    # One cross-section per rebalance date: daily rows with a months-long label are
+    # near-duplicates that would only inflate the sample and the overlap.
+    on_dates = pd.DatetimeIndex(panel.index.get_level_values("date"))
+    rebal = rebalance_dates(on_dates, s.universe.rebalance_freq)
+    panel = panel[on_dates.isin(rebal)]
 
     panel = panel.sort_index(level=["date", "symbol"])
     X = panel[feat_cols].astype(float)

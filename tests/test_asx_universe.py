@@ -20,7 +20,6 @@ from csfm.data.asx.universe import (
     revenue_ttm_pit,
 )
 from csfm.data.store import ensure_dirs, write_parquet_partitioned
-from csfm.portfolio.backtest import _resolve_rebalance_dates
 
 from ._asx_data import (
     Spec,
@@ -274,11 +273,11 @@ def test_eligible_mask_carries_the_last_rebalance_forward_only(s):
     assert eligible_mask(idx, elig).tolist() == [False, True, True, False, False, True]
 
 
-def test_rebalance_dates_match_the_backtest_convention():
-    days = pd.bdate_range("2022-01-03", "2022-03-31").delete([5, 6])  # drop two trading days
-    prices = pd.DataFrame({"date": days, "symbol": "A"})
-    expected = _resolve_rebalance_dates(prices, "W-MON")
-    pd.testing.assert_index_equal(rebalance_dates(pd.DatetimeIndex(days), "W-MON"), expected)
+def test_rebalance_dates_snap_to_the_next_trading_day():
+    days = pd.bdate_range("2021-12-20", "2022-03-31")
+    days = days[days != pd.Timestamp("2022-01-03")]  # 3 Jan is a holiday
+    rebal = rebalance_dates(pd.DatetimeIndex(days), "BMS")
+    assert list(rebal) == [pd.Timestamp(d) for d in ("2022-01-04", "2022-02-01", "2022-03-01")]
 
 
 def test_pit_market_cap_uses_published_share_counts(s):

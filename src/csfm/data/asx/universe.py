@@ -69,10 +69,7 @@ ELIGIBILITY_DIR = "universe_pit"
 
 
 def rebalance_dates(calendar: pd.DatetimeIndex, freq: str) -> pd.DatetimeIndex:
-    """Calendar days on ``freq`` snapped forward to the next trading day.
-
-    Same rule as ``portfolio.backtest._resolve_rebalance_dates``.
-    """
+    """Calendar days on ``freq`` snapped forward to the next trading day."""
     cal = pd.DatetimeIndex(np.sort(calendar.unique()))
     if len(cal) == 0:
         return cal

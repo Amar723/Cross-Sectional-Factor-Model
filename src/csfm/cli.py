@@ -12,7 +12,7 @@ Sub-commands:
 * ``csfm features build``       -- compute the ~70 alpha factors
 * ``csfm train lgbm``           -- train LightGBM LambdaRank model
 * ``csfm train tft``            -- train Temporal Fusion Transformer
-* ``csfm backtest``             -- end-to-end backtest with CVXPY portfolio
+* ``csfm backtest``             -- backtest the out-of-sample scores (default: long-only top 20)
 * ``csfm report``               -- render HTML + markdown reports
 """
 
@@ -28,7 +28,7 @@ from .logging_setup import get_logger, setup_logging
 
 app = typer.Typer(
     name="csfm",
-    help="Cross-Sectional Factor Model — long-short dollar-neutral stock ranker.",
+    help="Cross-Sectional Factor Model — ASX small-cap stock ranker.",
     add_completion=False,
     no_args_is_help=True,
 )
@@ -273,13 +273,15 @@ def ensemble(run_id: str = typer.Option("default")) -> None:
 @app.command("backtest")
 def backtest(
     run_id: str = typer.Option("default"),
-    optimizer: str = typer.Option("decile", help="Portfolio construction: decile | cvxpy"),
+    optimizer: str = typer.Option(
+        "top_n", help="top_n (long-only top portfolio.top_n) | decile | cvxpy (long-short)"
+    ),
 ) -> None:
-    """End-to-end backtest using stored ensemble scores."""
+    """Backtest the stored out-of-sample scores against the benchmark."""
     from .portfolio.backtest import run_backtest
 
-    if optimizer not in ("decile", "cvxpy"):
-        raise typer.BadParameter("optimizer must be decile or cvxpy")
+    if optimizer not in ("top_n", "decile", "cvxpy"):
+        raise typer.BadParameter("optimizer must be top_n, decile or cvxpy")
     s = get_settings()
     summary = run_backtest(s, run_id=run_id, optimizer=optimizer)  # type: ignore[arg-type]
     console.print(f"[green]Backtest complete:[/green] {summary}")
