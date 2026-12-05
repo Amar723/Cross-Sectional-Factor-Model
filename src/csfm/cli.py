@@ -242,6 +242,18 @@ def train_lgbm(
     console.print(f"[green]LightGBM trained:[/green] {summary}")
 
 
+@train_app.command("composite")
+def train_composite(run_id: str = typer.Option("default")) -> None:
+    """Choose a few signals on pre-test data (rule in csfm/ml/composite.py), freeze, score."""
+    from .ml.composite import train_composite as _train
+
+    out = _train(get_settings(), run_id)
+    console.print(
+        f"[green]Composite:[/green] {out['signals']}; test IC {out['test_ic_mean']:+.3f} "
+        f"(t {out['test_ic_t_nw']:.2f}, {out['test_months']} months)"
+    )
+
+
 @train_app.command("tft")
 def train_tft(run_id: str = typer.Option("default")) -> None:
     """Train the Temporal Fusion Transformer (requires the ``torch`` extra)."""
@@ -293,11 +305,12 @@ def fund(
     run_id: str = typer.Option("default", help="Run whose out-of-sample scores to use."),
     cost_multiplier: float | None = typer.Option(None, help="Scale every cost (e.g. 2)."),
     tag: str = typer.Option("fund", help="Output folder under runs/<run_id>/."),
+    model: str = typer.Option("composite", help="composite | lgbm"),
 ) -> None:
     """Simulate the pre-registered fund (docs/fund_rules.md) and write its results."""
     from .portfolio.fund import run_fund
 
-    out = run_fund(get_settings(), run_id, cost_multiplier=cost_multiplier, tag=tag)
+    out = run_fund(get_settings(), run_id, cost_multiplier=cost_multiplier, tag=tag, model=model)
     verdict = "PASS" if out["pass"] else "FAIL"
     console.print(
         f"[bold]{verdict}[/bold]  net {out['cagr_net_of_fees']:+.1%}/yr vs benchmark "

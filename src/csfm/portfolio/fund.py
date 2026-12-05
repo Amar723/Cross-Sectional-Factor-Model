@@ -595,9 +595,14 @@ def build_market(s: Settings, scores: pd.Series) -> Market:
 
 
 def run_fund(
-    s: Settings, run_id: str, cost_multiplier: float | None = None, tag: str = "fund"
+    s: Settings,
+    run_id: str,
+    cost_multiplier: float | None = None,
+    tag: str = "fund",
+    model: str = "composite",
 ) -> dict:
-    """Simulate the pre-registered fund on a run's out-of-sample scores and write outputs."""
+    """Simulate the fund rules on a run's out-of-sample scores and write outputs."""
+    from ..ml.composite import load_composite_scores
     from ..ml.lgbm_ranker import load_lgbm_scores
 
     f = (
@@ -605,9 +610,10 @@ def run_fund(
         if cost_multiplier is None
         else s.fund.model_copy(update={"cost_multiplier": cost_multiplier})
     )
-    scores = load_lgbm_scores(s, run_id)
+    load = load_composite_scores if model == "composite" else load_lgbm_scores
+    scores = load(s, run_id)
     if scores.empty:
-        raise RuntimeError(f"No scores for run '{run_id}' -- run `csfm train lgbm` first.")
+        raise RuntimeError(f"No {model} scores for run '{run_id}' -- run `csfm train {model}`.")
     m = build_market(s, scores)
     bi = best_ideas(m)
     tiered = f.weighting == "tiered" or (
@@ -628,6 +634,7 @@ def run_fund(
     summary.update(
         {
             "run_id": run_id,
+            "model": model,
             "tiered": tiered,
             "best_ideas": bi,
             "cost_multiplier": f.cost_multiplier,

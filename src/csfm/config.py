@@ -286,7 +286,18 @@ class EnsembleCfg(BaseModel):
     weights: dict[str, float] = Field(default_factory=lambda: {"lgbm": 0.6, "tft": 0.4})
 
 
+class CompositeCfg(BaseModel):
+    """Frozen multi-signal score (``csfm.ml.composite``): chosen on data before the test."""
+
+    select_start: str = "2010-01-01"
+    select_end: str = "2019-12-31"  # every 12-month label known by December 2020
+    fdr: float = 0.10
+    max_families: int = 5
+    nw_lags: int = 12
+
+
 class ModelsCfg(BaseModel):
+    composite: CompositeCfg = Field(default_factory=CompositeCfg)
     lgbm: LGBMCfg = Field(default_factory=LGBMCfg)
     optuna: OptunaCfg = Field(default_factory=OptunaCfg)
     tft: TFTCfg = Field(default_factory=TFTCfg)

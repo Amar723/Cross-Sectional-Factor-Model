@@ -83,6 +83,12 @@ label:
   winsorize_pct: [0.01, 0.99]
 
 models:
+  composite:                   # frozen multi-signal score (csfm/ml/composite.py): the model in use
+    select_start: "2010-01-01"
+    select_end: "2019-12-31"   # every 12-month label known by Dec 2020, before the test period
+    fdr: 0.10                  # Benjamini-Hochberg across all factors
+    max_families: 5
+    nw_lags: 12                # Newey-West lags: 12-month labels overlap
   lgbm:
     objective: lambdarank
     n_estimators: 1000
