@@ -31,7 +31,10 @@ class TrainingDataset:
 
 
 def build_dataset(s: Settings, drop_benchmark: bool = True) -> TrainingDataset:
-    """Join features with labels, keep rebalance dates, drop NaN labels, sort by date.
+    """Join features with labels on rebalance dates (plus the latest date), sorted by date.
+
+    Rows whose label is not known yet (the last horizon of data) are kept with a NaN
+    label: they cannot be trained on, but they are scored, and they are the live book.
 
     Returns
     -------
@@ -45,7 +48,7 @@ def build_dataset(s: Settings, drop_benchmark: bool = True) -> TrainingDataset:
     labels = compute_labels(s, prices)
 
     feat_cols = [c for c in feats.columns if c not in ("year", "sector", "log_mcap")]
-    panel = feats[feat_cols].join(labels, how="inner").dropna(subset=["label"])
+    panel = feats[feat_cols].join(labels, how="left")
 
     if drop_benchmark and s.universe.benchmark_symbol in panel.index.get_level_values("symbol"):
         panel = panel.drop(s.universe.benchmark_symbol, level="symbol")
@@ -53,7 +56,7 @@ def build_dataset(s: Settings, drop_benchmark: bool = True) -> TrainingDataset:
     # One cross-section per rebalance date: daily rows with a months-long label are
     # near-duplicates that would only inflate the sample and the overlap.
     on_dates = pd.DatetimeIndex(panel.index.get_level_values("date"))
-    rebal = rebalance_dates(on_dates, s.universe.rebalance_freq)
+    rebal = rebalance_dates(on_dates, s.universe.rebalance_freq).union([on_dates.max()])
     panel = panel[on_dates.isin(rebal)]
 
     panel = panel.sort_index(level=["date", "symbol"])

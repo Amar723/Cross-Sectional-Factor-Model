@@ -192,8 +192,15 @@ def train_lgbm(
         optuna_search = bool(optuna)
     use_optuna = optuna_search
     ds = build_dataset(s)
+    labeled = ds.y.notna().to_numpy()
+    known_ds = TrainingDataset(
+        X=ds.X.loc[labeled],
+        y=ds.y.loc[labeled],
+        dates=pd.DatetimeIndex(ds.dates[labeled]),
+        feature_cols=ds.feature_cols,
+    )
     train_ds, test_ds = split_train_test(
-        ds, s.splits.train_start, s.splits.train_end, s.splits.test_start, s.splits.test_end
+        known_ds, s.splits.train_start, s.splits.train_end, s.splits.test_start, s.splits.test_end
     )
     cv = PurgedKFold.from_settings(s)
     base = _params_from_settings(s)
@@ -277,6 +284,7 @@ def _walk_forward(
     s: Settings, ds: TrainingDataset, params: dict[str, Any]
 ) -> tuple[lgb.LGBMRanker, pd.Series]:
     """Score each test year with a model fitted only on labels fully known before it.
+    Rows with no label yet are still scored (they are the live book).
 
     A row dated ``t`` has a label ending about ``cv.purge_horizon_days`` later, so a
     model scoring from ``lo`` trains on rows with ``t + purge < lo`` (expanding
@@ -289,7 +297,10 @@ def _walk_forward(
     parts: list[pd.Series] = []
     for year in range(t0.year, t1.year + 1):
         lo, hi = max(t0, pd.Timestamp(year, 1, 1)), min(t1, pd.Timestamp(year, 12, 31))
-        known = np.asarray((dates >= pd.Timestamp(s.splits.train_start)) & (dates + span < lo))
+        known = (
+            np.asarray((dates >= pd.Timestamp(s.splits.train_start)) & (dates + span < lo))
+            & ds.y.notna().to_numpy()
+        )
         rows = np.asarray((dates >= lo) & (dates <= hi))
         if not rows.any() or len(dates[known].unique()) < 2:
             continue

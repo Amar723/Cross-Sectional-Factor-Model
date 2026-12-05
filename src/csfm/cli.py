@@ -13,6 +13,7 @@ Sub-commands:
 * ``csfm train lgbm``           -- train LightGBM LambdaRank model
 * ``csfm train tft``            -- train Temporal Fusion Transformer
 * ``csfm backtest``             -- backtest the out-of-sample scores (default: long-only top 20)
+* ``csfm fund``                 -- simulate the pre-registered fund (docs/fund_rules.md)
 * ``csfm report``               -- render HTML + markdown reports
 """
 
@@ -285,6 +286,24 @@ def backtest(
     s = get_settings()
     summary = run_backtest(s, run_id=run_id, optimizer=optimizer)  # type: ignore[arg-type]
     console.print(f"[green]Backtest complete:[/green] {summary}")
+
+
+@app.command("fund")
+def fund(
+    run_id: str = typer.Option("default", help="Run whose out-of-sample scores to use."),
+    cost_multiplier: float | None = typer.Option(None, help="Scale every cost (e.g. 2)."),
+    tag: str = typer.Option("fund", help="Output folder under runs/<run_id>/."),
+) -> None:
+    """Simulate the pre-registered fund (docs/fund_rules.md) and write its results."""
+    from .portfolio.fund import run_fund
+
+    out = run_fund(get_settings(), run_id, cost_multiplier=cost_multiplier, tag=tag)
+    verdict = "PASS" if out["pass"] else "FAIL"
+    console.print(
+        f"[bold]{verdict}[/bold]  net {out['cagr_net_of_fees']:+.1%}/yr vs benchmark "
+        f"{out['bench_cagr']:+.1%}/yr; min rolling 3y {out['min_rolling_3y_net']:+.1%}; "
+        f"turnover {out['avg_monthly_turnover']:.0%}/month -> runs/{run_id}/{tag}"
+    )
 
 
 @app.command("report")

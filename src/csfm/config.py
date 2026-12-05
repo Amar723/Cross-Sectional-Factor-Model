@@ -304,6 +304,44 @@ class PortfolioCfg(BaseModel):
     turnover_penalty: float = 0.001
 
 
+class FundCfg(BaseModel):
+    """The pre-registered fund rules (docs/fund_rules.md). Change them only via its change log."""
+
+    nav: float = 50_000_000.0  # A$, held constant for liquidity and costs (assumption)
+    buy_rank: int = 20
+    sell_rank: int = 50
+    min_names: int = 15
+    max_names: int = 25
+    score_smoothing: int = 3  # months of scores averaged before ranking
+    cash_target: float = 0.10
+    cash_min: float = 0.05
+    cash_max: float = 0.15
+    max_weight_at_buy: float = 0.08
+    max_weight_drift: float = 0.10
+    sector_cap: float = 0.50
+    liquidity_days: int = 10
+    liquidity_participation: float = 0.20
+    drift_band: float = 0.015
+    weighting: str = "auto"  # equal | tiered | auto (best-ideas rule decides)
+    tier_sizes: list[int] = Field(default_factory=lambda: [5, 10])
+    tier_weights: list[float] = Field(default_factory=lambda: [0.08, 0.035])
+    best_ideas_min_t: float = 1.5
+    stop_from_cost: float = -0.25
+    stop_vs_bench_3m: float = -0.20
+    stop_keep_rank: int = 30
+    explorer_max_weight: float = 0.03
+    explorer_max_total: float = 0.40
+    brokerage_bps: float = 10.0
+    min_half_spread_bps: float = 20.0
+    impact_vol_mult: float = 0.5
+    cost_multiplier: float = 1.0
+    mgmt_fee: float = 0.0154
+    perf_fee: float = 0.205
+    cash_rate_path: str = "reference/rba_cash_rate.csv"
+    bench_rank_lo: int = 101
+    bench_rank_hi: int = 300
+
+
 class CostsCfg(BaseModel):
     fixed_bps: float = 5.0
     half_spread_floor_bps: float = 2.0
@@ -366,6 +404,7 @@ class Settings(BaseSettings):
     models: ModelsCfg = Field(default_factory=ModelsCfg)
     portfolio: PortfolioCfg = Field(default_factory=PortfolioCfg)
     costs: CostsCfg = Field(default_factory=CostsCfg)
+    fund: FundCfg = Field(default_factory=FundCfg)
     reporting: ReportingCfg = Field(default_factory=ReportingCfg)
     logging: LoggingCfg = Field(default_factory=LoggingCfg)
 

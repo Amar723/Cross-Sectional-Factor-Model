@@ -72,10 +72,10 @@ factors:
 cv:
   n_splits: 5
   embargo_pct: 0.01
-  purge_horizon_days: 190     # calendar days a label spans (126 trading days ~ 183) plus margin
+  purge_horizon_days: 380     # calendar days a label spans (252 trading days ~ 365) plus margin
 
 label:
-  forward_horizon_days: 126    # 6-month forward return (trading days)
+  forward_horizon_days: 252    # 12-month forward return (trading days), matching Datt's 12-24 month holds
   cross_sectional_demean: true
   # EODHD gives no delisting reason, so every ASX delisting gets Shumway's (1997) -30%:
   # conservative for takeovers, generous for failures. A sensitivity knob, not a fact.
@@ -124,6 +124,41 @@ portfolio:
   sector_neutral: true
   beta_neutral: true
   turnover_penalty: 0.0010     # lambda_tc on |w - w_prev|_1
+
+fund:                          # pre-registered rules: docs/fund_rules.md (change only via its change log)
+  nav: 50_000_000              # A$ (assumption), constant
+  buy_rank: 20
+  sell_rank: 50
+  min_names: 15
+  max_names: 25
+  score_smoothing: 3           # months
+  cash_target: 0.10
+  cash_min: 0.05
+  cash_max: 0.15
+  max_weight_at_buy: 0.08
+  max_weight_drift: 0.10
+  sector_cap: 0.50
+  liquidity_days: 10
+  liquidity_participation: 0.20
+  drift_band: 0.015
+  weighting: auto              # best-ideas rule decides equal vs tiered
+  tier_sizes: [5, 10]
+  tier_weights: [0.08, 0.035]
+  best_ideas_min_t: 1.5
+  stop_from_cost: -0.25
+  stop_vs_bench_3m: -0.20
+  stop_keep_rank: 30
+  explorer_max_weight: 0.03
+  explorer_max_total: 0.40
+  brokerage_bps: 10
+  min_half_spread_bps: 20
+  impact_vol_mult: 0.5
+  cost_multiplier: 1.0
+  mgmt_fee: 0.0154
+  perf_fee: 0.205
+  cash_rate_path: reference/rba_cash_rate.csv
+  bench_rank_lo: 101
+  bench_rank_hi: 300
 
 costs:
   fixed_bps: 5.0
