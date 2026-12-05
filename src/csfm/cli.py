@@ -319,6 +319,21 @@ def fund(
     )
 
 
+@app.command("screen")
+def screen(
+    top: int = typer.Option(20), out: Path = typer.Option(Path("runs/datt_screen.csv"))
+) -> None:
+    """Hindsight Datt-style screen on the latest date. Illustrative only: never backtested."""
+    from .ml.composite import datt_screen
+
+    table = datt_screen(get_settings(), top=top)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    table.to_csv(out, index=False)
+    console.print(
+        f"[yellow]Illustrative (factors chosen with hindsight):[/yellow] {len(table)} names -> {out}"
+    )
+
+
 @app.command("report")
 def report(run_id: str = typer.Option("default")) -> None:
     """Render HTML tearsheet + markdown summary for a run."""

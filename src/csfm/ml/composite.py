@@ -187,3 +187,40 @@ def load_composite_scores(s: Settings, run_id: str) -> pd.Series:
     frame["date"] = pd.to_datetime(frame["date"])
     frame["symbol"] = frame["symbol"].astype(str)
     return frame.set_index(["date", "symbol"])["score"]
+
+
+# Datt Capital's public description ("cash-generative stocks on lower earnings multiples",
+# quality, strong balance sheets), plus low volatility. CHOSEN WITH HINDSIGHT: these factors
+# were picked after seeing 2021-2026 results, so the screen is illustrative and is never
+# backtested or presented as evidence.
+DATT_SCREEN = {"fcf_yield": 1, "ebit_to_ev": 1, "roe": 1, "vol_60d": -1}
+LIC_NAME = r"\bFund\b|Income|Trust|Investment|^Wam\b|Leaders|Maximiser|Opportunities Company"
+
+
+def datt_screen(s: Settings, top: int = 20) -> pd.DataFrame:
+    """Top ``top`` eligible names on the latest date by the hindsight Datt-style screen."""
+    from ..data.asx.universe import load_eligibility, load_security_master
+    from ..factors.pipeline import load_features
+
+    feats = load_features(s)
+    last = feats.index.get_level_values("date").max()
+    at = pd.DataFrame(feats.xs(last, level="date"))
+    master = load_security_master(s).set_index("symbol")
+    # EODHD labels listed investment companies/trusts as common stock; drop them here.
+    # shortcut: name heuristic inside fund-like industries; a vendor LIC flag would be better
+    industry = master["industry"].reindex(at.index).fillna("")
+    name = master["name"].reindex(at.index).fillna("")
+    fund_like = industry.str.contains("Asset Management|Investment Banking", case=False) & (
+        name.str.contains(LIC_NAME, case=False, regex=True)
+    )
+    at = at[~fund_like.to_numpy()]
+    score = composite_scores(at, DATT_SCREEN).sort_values(ascending=False)
+    elig = load_eligibility(s)
+    elig = elig[pd.to_datetime(elig["date"]) == pd.to_datetime(elig["date"]).max()]
+    info = elig.set_index("symbol")[["sector", "mcap", "adv_median"]]
+    names = master["name"]
+    out = pd.DataFrame({"score": score.head(top)})
+    out["name"] = out.index.map(names.to_dict())
+    out = out.join(info).join(at[list(DATT_SCREEN)])
+    out["date"] = last
+    return out.rename_axis("symbol").reset_index()
