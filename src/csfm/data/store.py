@@ -149,7 +149,27 @@ def load_prices(
         prices = prices[prices["date"] >= pd.Timestamp(start)]
     if end:
         prices = prices[prices["date"] <= pd.Timestamp(end)]
+    prices = trading_days_only(prices)
     prices = prices.sort_values(["symbol", "date"]).reset_index(drop=True)
     if "adj_close" not in prices.columns:
         prices["adj_close"] = prices["close"]
     return prices
+
+
+THIN_DAY_FRACTION = 1 / 3
+
+
+def trading_days_only(prices: pd.DataFrame) -> pd.DataFrame:
+    """Drop rows dated on days the market was shut.
+
+    EODHD carries stray rows on weekends and public holidays (1 January 2024 has a price
+    for one company). Treated as trading days, they shorten every rolling window and left
+    whole months with no eligible stock. A day counts if it is a weekday on which at least
+    ``THIN_DAY_FRACTION`` of the usual number of symbols (rolling 21-day median) has a price.
+    """
+    dates = pd.to_datetime(prices["date"])
+    weekday = (dates.dt.day_of_week < 5).to_numpy()
+    counts = prices.loc[weekday].groupby(dates[weekday])["symbol"].nunique().sort_index()
+    usual = counts.rolling(21, center=True, min_periods=5).median()
+    good = counts.index[(counts >= THIN_DAY_FRACTION * usual).to_numpy()]
+    return prices[weekday & dates.isin(good).to_numpy()]

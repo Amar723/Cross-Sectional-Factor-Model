@@ -49,3 +49,17 @@ def test_duckdb_handles_empty_data(tmp_settings):
         result = con.execute("SELECT 1 AS x").df()
     assert isinstance(result, pd.DataFrame)
     assert result.iloc[0, 0] == 1
+
+
+def test_stray_weekend_and_holiday_rows_are_dropped():
+    from csfm.data.store import trading_days_only
+
+    days = pd.bdate_range("2024-01-02", periods=40)
+    rows = [{"date": d, "symbol": f"S{i}", "close": 1.0} for d in days for i in range(30)]
+    rows.append({"date": pd.Timestamp("2024-01-06"), "symbol": "S0", "close": 1.0})  # a Saturday
+    holiday = days[10]
+    rows = [r for r in rows if r["date"] != holiday or r["symbol"] == "S0"]  # 1 of 30 traded
+    out = trading_days_only(pd.DataFrame(rows))
+    kept = set(pd.to_datetime(out["date"]))
+    assert pd.Timestamp("2024-01-06") not in kept and holiday not in kept
+    assert len(kept) == len(days) - 1
