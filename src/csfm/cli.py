@@ -105,12 +105,24 @@ def ingest_prices(
 
 @ingest_app.command("fundamentals")
 def ingest_fundamentals(
-    n_calls: int | None = typer.Option(None, help="Cap number of API calls this run."),
+    source: str = typer.Option("edgar", help="edgar (free, point-in-time) | av (Alpha Vantage)."),
+    n_calls: int | None = typer.Option(None, help="AV only: cap number of API calls this run."),
+    limit: int | None = typer.Option(
+        None, help="EDGAR only: limit number of tickers (smoke test)."
+    ),
 ) -> None:
-    """Pull income/balance/cashflow/earnings from Alpha Vantage for the AV subset."""
+    """Pull quarterly income/balance/cashflow/earnings (SEC EDGAR by default)."""
+    s = get_settings()
+    if source == "edgar":
+        from .data.edgar import ingest_edgar
+
+        n = ingest_edgar(s, limit=limit)
+        console.print(f"[green]EDGAR fundamentals written:[/green] {n} symbols")
+        return
+    if source != "av":
+        raise typer.BadParameter("source must be 'edgar' or 'av'")
     from .data.alpha_vantage_client import ingest_fundamentals as _ingest
 
-    s = get_settings()
     n = _ingest(s, max_calls=n_calls)
     console.print(f"[green]Fundamentals API calls used:[/green] {n}")
 

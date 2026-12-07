@@ -64,7 +64,8 @@ def write_parquet_partitioned(
         table,
         root_path=str(base),
         partition_cols=partition_cols,
-        existing_data_behavior="overwrite_or_ignore",
+        # Each write gets a fresh uuid filename, so anything but delete_matching duplicates rows on rerun.
+        existing_data_behavior="delete_matching",
         compression="zstd",
     )
     return df.groupby(partition_cols).ngroups

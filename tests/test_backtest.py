@@ -66,6 +66,25 @@ def test_apply_costs_positive_when_trading(tmp_settings):
     assert cost > 0
 
 
+def test_apply_costs_volatile_thin_day_stays_sane(tmp_settings):
+    """A 4% daily range on a near-zero-volume day must not read as a 200 bps spread or blow up impact."""
+    prev = pd.Series([0.0], index=["A"])
+    new = pd.Series([0.01], index=["A"])  # trade 1% of NAV = $100k at the assumed $10M NAV
+    px = pd.DataFrame(
+        {
+            "high": [102.0],
+            "low": [98.0],
+            "close": [100.0],
+            "volume": [10.0],
+            "half_spread_bps": [5.0],
+            "adv": [5e8],
+        },
+        index=pd.Index(["A"], name="symbol"),
+    )
+    cost_bps = apply_costs(tmp_settings, prev, new, px) / 0.01 * 1e4
+    assert cost_bps < 30  # fixed 5 + 5 bps spread + ~14 bps impact on $500M ADV
+
+
 def test_corwin_schultz_returns_at_least_floor():
     high = pd.Series([100.5, 101.0])
     low = pd.Series([99.5, 100.0])

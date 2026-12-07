@@ -61,17 +61,20 @@ def apply_costs(
     if px_on_date is not None and isinstance(px_on_date, pd.DataFrame):
         idx = px_on_date["symbol"] if "symbol" in px_on_date.columns else px_on_date.index
         df = px_on_date.set_index(idx) if "symbol" in px_on_date.columns else px_on_date
-        # Half spread proxy = half_range_bps; degenerates gracefully if HL missing.
-        if {"high", "low"}.issubset(df.columns):
-            hl_range = (
-                (np.log(df["high"]) - np.log(df["low"])).reindex(delta.index).abs() * 1e4 / 2.0
-            )
-            half_spread_bps = hl_range.clip(lower=s.costs.half_spread_floor_bps).fillna(
-                s.costs.half_spread_floor_bps
+        # Caller supplies a smoothed Corwin-Schultz estimate; half the daily range is volatility, not spread.
+        if "half_spread_bps" in df.columns:
+            floor = s.costs.half_spread_floor_bps
+            half_spread_bps = (
+                df["half_spread_bps"].reindex(delta.index).clip(lower=floor).fillna(floor)
             )
         if "volume" in df.columns and "close" in df.columns:
-            adv = (df["close"] * df["volume"]).reindex(delta.index)
-            participation = (delta * 1.0e7) / adv.replace(0, np.nan)  # rough; assumes $10M NAV
+            # One thin day would blow up participation; prefer the rolling average when given.
+            adv = (df["adv"] if "adv" in df.columns else df["close"] * df["volume"]).reindex(
+                delta.index
+            )
+            participation: pd.Series = (delta * 1.0e7) / adv.replace(
+                0, np.nan
+            )  # rough; assumes $10M NAV
             impact_bps = (s.costs.impact_coefficient * np.sqrt(participation.clip(lower=0))).fillna(
                 0
             ) * 1e4

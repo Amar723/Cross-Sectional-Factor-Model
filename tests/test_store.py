@@ -27,6 +27,14 @@ def test_write_and_read_partitioned(tmp_settings, fake_prices):
     assert (df["close"] > 0).all()
 
 
+def test_rewrite_replaces_partition_not_duplicates(tmp_settings, fake_prices):
+    ensure_dirs(tmp_settings)
+    df = fake_prices.assign(year=fake_prices["date"].dt.year)
+    for _ in range(2):
+        write_parquet_partitioned(df, tmp_settings.data.prices_dir, ["symbol", "year"])
+    assert len(read_parquet_dataset(tmp_settings.data.prices_dir)) == len(df)
+
+
 def test_duckdb_view_over_prices(tmp_settings, fake_prices):
     ensure_dirs(tmp_settings)
     fake_prices = fake_prices.copy()

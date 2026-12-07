@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 
 from ..config import Settings
+from ..data.universe import build_universe, expand_to_daily
 from ..data.yfinance_client import load_prices
 from ..factors.pipeline import load_features
 from ..logging_setup import get_logger
@@ -48,6 +49,22 @@ def build_dataset(s: Settings, drop_benchmark: bool = True) -> TrainingDataset:
 
     if drop_benchmark and s.universe.benchmark_symbol in df.index.get_level_values("symbol"):
         df = df.drop(s.universe.benchmark_symbol, level="symbol")
+
+    # Point-in-time universe: a row only counts if the stock was an index member that day
+    # and liquid enough to trade (20d ADV known at t). No min-price filter: yfinance closes are
+    # split-adjusted, so it would drop future big splitters (survivorship in reverse).
+    cal = pd.DatetimeIndex(df.index.get_level_values("date").unique())
+    members = expand_to_daily(build_universe(s), cal).set_index(["date", "symbol"]).index
+    px = prices.assign(symbol=prices["symbol"].astype(str)).sort_values(["symbol", "date"])
+    adv = (
+        (px["close"] * px["volume"])
+        .groupby(px["symbol"])
+        .transform(lambda x: x.rolling(20, min_periods=5).mean())
+    )
+    liquid = px.loc[adv >= s.universe.min_adv_usd].set_index(["date", "symbol"]).index
+    before = len(df)
+    df = df[df.index.isin(members) & df.index.isin(liquid)]
+    log.info("Universe filter kept %d/%d rows", len(df), before)
 
     df = df.sort_index(level=["date", "symbol"])
     X = df[feat_cols].astype(float)

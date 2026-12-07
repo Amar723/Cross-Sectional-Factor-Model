@@ -27,7 +27,7 @@ from ..logging_setup import get_logger
 from ..ml.ensemble import load_ensemble_scores
 from ..ml.labels import compute_forward_returns
 from ..ml.lgbm_ranker import load_lgbm_scores
-from .costs import apply_costs
+from .costs import apply_costs, corwin_schultz_spread_bps
 
 log = get_logger(__name__)
 
@@ -139,6 +139,22 @@ def run_backtest(
 
     fwd = compute_forward_returns(prices, horizon=s.label.forward_horizon_days)["fwd_ret"]
 
+    # Cost inputs, smoothed over 20 days (single-day Corwin-Schultz and volume are too noisy).
+    px = prices.sort_values(["symbol", "date"]).copy()
+    by_sym = px.groupby("symbol")
+    cs = corwin_schultz_spread_bps(
+        px["high"], px["low"], by_sym["high"].shift(), by_sym["low"].shift(), floor_bps=0.0
+    )
+    px["half_spread_bps"] = cs.groupby(px["symbol"]).transform(
+        lambda x: x.rolling(20, min_periods=5).mean()
+    )
+    px["adv"] = (
+        (px["close"] * px["volume"])
+        .groupby(px["symbol"])
+        .transform(lambda x: x.rolling(20, min_periods=5).mean())
+    )
+    px = px.set_index("date").sort_index()
+
     rebals = _resolve_rebalance_dates(prices, s.universe.rebalance_freq)
     rebals = rebals[
         (rebals >= pd.Timestamp(s.splits.test_start)) & (rebals <= pd.Timestamp(s.splits.test_end))
@@ -174,7 +190,7 @@ def run_backtest(
 
         prev_aligned = prev_w.reindex(w.index).fillna(0.0)
         gross_pnl = float((w * r_fwd).sum())
-        px_today = prices.set_index("date").loc[d] if d in prices["date"].to_numpy() else None
+        px_today = px.loc[[d]] if d in px.index else None
         cost_bps = apply_costs(s, prev_aligned, w, px_today)
         short_borrow = float(
             (-w.clip(upper=0).abs()).sum()

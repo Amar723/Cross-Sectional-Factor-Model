@@ -1,11 +1,12 @@
 """Fundamental factors -- value, quality, growth, profitability.
 
-Computed from Alpha Vantage's quarterly statements (income, balance,
-cashflow, earnings) plus the daily ``OVERVIEW`` snapshot for shares-out
-and market-cap. The ``period_end + publication_lag_days`` convention
-(see ``Settings.factors.fundamental_publication_lag_days``) prevents
-look-ahead bias: a value is only available from
-``fiscalDateEnding + 90 days`` onward.
+Computed from quarterly statements (income, balance, cashflow, earnings) in
+the AV-shaped tables written by :mod:`csfm.data.edgar` (or the older Alpha
+Vantage client). When the tables carry a ``filed`` date (EDGAR), a quarter is
+available the day after its 10-Q/10-K was filed and market cap uses the
+point-in-time share count. Otherwise it falls back to
+``fiscalDateEnding + fundamental_publication_lag_days`` and OVERVIEW's
+current market cap.
 
 The output is a long-form DataFrame indexed by ``(date, symbol)``,
 forward-filled within each symbol so the daily price calendar can join
@@ -138,7 +139,13 @@ def compute_fundamental_factors(
     earn = _quarterly_long(earnings, "earnings")
 
     # Align to (symbol, fiscalDateEnding).
-    panel = pd.concat({"inc": inc, "bal": bal, "cf": cf, "earn": earn}, axis=1)
+    # An empty statement has a RangeIndex and would wipe the (symbol, date) index names.
+    parts = {
+        k: v for k, v in {"inc": inc, "bal": bal, "cf": cf, "earn": earn}.items() if not v.empty
+    }
+    if not parts:
+        return _empty(prices)
+    panel = pd.concat(parts, axis=1)
     if panel.empty:
         return _empty(prices)
 
@@ -223,6 +230,23 @@ def compute_fundamental_factors(
     f["_mcap"] = mcap_aligned
     f["_shares"] = shares_aligned
 
+    # When the filing date is known (EDGAR), a quarter is usable the day after it was filed
+    # (filings often land after the close); otherwise fall back to period_end + lag.
+    lag = pd.Timedelta(days=s.factors.fundamental_publication_lag_days)
+    available_from = pd.Series(
+        panel.index.get_level_values("fiscalDateEnding") + lag, index=panel.index
+    )
+    filed_cols = [c for c in panel.columns if c[1] == "filed"]
+    if filed_cols:
+        filed = panel[filed_cols].apply(_coerce_datetime_ns).max(axis=1) + pd.Timedelta(days=1)
+        available_from = filed.fillna(available_from)
+
+    # EDGAR gives point-in-time shares: mcap = shares x price on the availability date,
+    # instead of today's market cap for every historical quarter.
+    pit_shares = col("bal", "sharesOutstanding")
+    if pit_shares.notna().any() and "close" in prices.columns:
+        f["_mcap"] = pit_shares * _close_asof(prices, available_from)
+
     ev = f["_mcap"] + (long_debt.fillna(0) + short_debt.fillna(0) - cash.fillna(0))
 
     f["book_to_market"] = _safe_div(total_equity, f["_mcap"])
@@ -285,11 +309,27 @@ def compute_fundamental_factors(
 
     # ---- expand quarterly -> daily with publication lag ----
     f = f.reset_index()
-    lag = pd.Timedelta(days=s.factors.fundamental_publication_lag_days)
-    f["available_from"] = f["fiscalDateEnding"] + lag
+    f["available_from"] = available_from.to_numpy()
 
     daily = _expand_to_daily(prices, f, FUNDAMENTAL_FACTORS)
     return daily
+
+
+def _close_asof(prices: pd.DataFrame, when: pd.Series) -> pd.Series:
+    """Close price per (symbol, fiscalDateEnding) on or before ``when``."""
+    left = when.rename("t").reset_index().reset_index()
+    left["t"] = _coerce_datetime_ns(left["t"])
+    px = prices[["date", "symbol", "close"]].copy()
+    px["date"] = _coerce_datetime_ns(px["date"])
+    m = pd.merge_asof(
+        left.sort_values("t"),
+        px.sort_values("date"),
+        left_on="t",
+        right_on="date",
+        by="symbol",
+        direction="backward",
+    )
+    return pd.Series(m.sort_values("index")["close"].to_numpy(), index=when.index)
 
 
 def _expand_to_daily(
