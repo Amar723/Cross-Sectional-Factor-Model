@@ -62,7 +62,7 @@ def write_parquet_partitioned(
         table,
         root_path=str(base),
         partition_cols=partition_cols,
-        existing_data_behavior="overwrite_or_ignore",
+        existing_data_behavior="delete_matching",  # a rewrite replaces, never doubles
         compression="zstd",
     )
     return df.groupby(partition_cols).ngroups

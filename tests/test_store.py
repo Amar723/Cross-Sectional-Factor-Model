@@ -27,6 +27,13 @@ def test_write_and_read_partitioned(tmp_settings, fake_prices):
     assert (df["close"] > 0).all()
 
 
+def test_rewriting_a_partition_replaces_it(tmp_path):
+    df = pd.DataFrame({"year": [2024, 2024], "x": [1.0, 2.0]})
+    write_parquet_partitioned(df, tmp_path, ["year"])
+    write_parquet_partitioned(df.assign(x=[3.0, 4.0]), tmp_path, ["year"])
+    assert sorted(read_parquet_dataset(tmp_path)["x"]) == [3.0, 4.0]
+
+
 def test_duckdb_view_over_prices(tmp_settings, fake_prices):
     ensure_dirs(tmp_settings)
     fake_prices = fake_prices.copy()

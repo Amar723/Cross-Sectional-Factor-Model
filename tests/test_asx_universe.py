@@ -319,6 +319,16 @@ def test_end_to_end_build_writes_eligibility_and_counts(s):
     assert counts["eligible"].min() >= 1
 
 
+def test_old_style_sector_names_load_as_their_gics_sector(s):
+    from csfm.data.asx.universe import load_security_master
+
+    ensure_dirs(s)
+    master = make_master(core_specs())
+    master.loc[master.index[:2], "sector"] = ["Basic Materials", "Healthcare"]
+    master.to_parquet(s.data.security_master_path, index=False)
+    assert list(load_security_master(s)["sector"].iloc[:2]) == ["Materials", "Health Care"]
+
+
 def test_asx_coverage_universe_comes_from_the_master(s):
     from csfm.data.universe import build_universe
 

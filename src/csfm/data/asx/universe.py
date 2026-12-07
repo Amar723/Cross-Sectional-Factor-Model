@@ -443,11 +443,26 @@ def log_counts(counts: pd.DataFrame, min_names: int) -> None:
 # ---------------------------------------------------------------------------
 
 
+# EODHD mixes GICS sector names with older Morningstar-style ones for the same sector.
+SECTOR_ALIASES = {
+    "Basic Materials": "Materials",
+    "Technology": "Information Technology",
+    "Healthcare": "Health Care",
+    "Financial Services": "Financials",
+    "Financial": "Financials",
+    "Consumer Cyclical": "Consumer Discretionary",
+    "Consumer Defensive": "Consumer Staples",
+    "Industrial Goods": "Industrials",
+}
+
+
 def load_security_master(s: Settings) -> pd.DataFrame:
     path = Path(s.data.security_master_path)
     if not path.exists():
         return pd.DataFrame()
-    return pd.read_parquet(path)
+    master = pd.read_parquet(path)
+    master["sector"] = master["sector"].replace(SECTOR_ALIASES)
+    return master
 
 
 def build_asx_eligibility(s: Settings) -> pd.DataFrame:

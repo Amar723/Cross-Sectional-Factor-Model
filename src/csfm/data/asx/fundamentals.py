@@ -227,9 +227,10 @@ def normalise_fundamentals(
 def replace_symbol_partitions(df: pd.DataFrame, base: Path, partition_cols: list[str]) -> int:
     """Write ``df`` under ``base``, replacing any existing partitions for its symbols.
 
-    ``write_parquet_partitioned`` appends, so re-running an ingest would double
-    every row. Clearing each symbol's folder first makes ingest idempotent
-    without touching symbols that aren't in this run.
+    ``write_parquet_partitioned`` replaces only the partitions it writes, so a
+    symbol's old partitions that the new data no longer covers (a year, say) would
+    survive. Clearing each symbol's folder first makes ingest idempotent without
+    touching symbols that aren't in this run.
     """
     if df.empty:
         return 0
