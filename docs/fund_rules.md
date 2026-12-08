@@ -132,6 +132,36 @@ and the universe, not the model.
 fund at A$10m, 25m, 50m, 100m and 250m; costs split into brokerage, spread and impact; and
 turnover split into entries, exits (by reason) and resizes.
 
+## Volatility test
+
+Added on 2026-12-08, after the random-score test results were known and **before** any fund
+below was run. It adds a reported test; no rule above changes.
+
+**Why:** the fund these rules select (v4: composite score, explorers included) beat 98% of
+random-score funds before costs (+9.6% a year against a 95th percentile of +8.4%). Its only
+signal, `gap_size` (the absolute overnight return), is close to a volatility measure, and the
+fund's average 60-day volatility exposure is +0.46. The random-score test cannot tell
+stock-picking skill from a tilt towards volatile stocks.
+
+**Question:** is the edge before costs more than a tilt towards volatile stocks?
+
+**Scores tested**, each on the same stocks and dates as the composite, from the same processed
+factor values:
+
+1. **Volatility only:** `vol_60d`, higher volatility ranked better (the direction of the
+   fund's tilt).
+2. **Gap net of volatility:** the residual of `gap_size` after a least-squares regression on
+   `vol_60d`, run separately on each date across the stocks scored that date.
+
+**Method:** each score replaces the composite in the selected fund and goes through the
+random-score test exactly as above: 200 random funds, seeds 0 to 199, with `rho` taken from
+that score's own month-to-month persistence. Everything else is the selected fund's.
+
+**Reading:** the composite's edge counts as more than a volatility tilt only if the **gap net
+of volatility** fund beats at least 95% of its random funds before costs. Otherwise the edge
+is attributed to volatility. The volatility-only fund is reported, not tested: its return
+before costs and the share of its random funds it beats.
+
 ## Change log
 
 ### 2026-12-05: composite score added after LightGBM failed (commit e03aa39)
@@ -174,3 +204,7 @@ listed. Each fix is its own commit, with the bug it fixes.
 ### 2026-12-08: random-score test added (commit 8ec0ac6)
 
 A reported test, added before it was run; no rule changed. See "Random-score test" above.
+
+### 2026-12-08: volatility test added
+
+A reported test, added before it was run; no rule changed. See "Volatility test" above.
