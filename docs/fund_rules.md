@@ -208,3 +208,34 @@ A reported test, added before it was run; no rule changed. See "Random-score tes
 ### 2026-12-08: volatility test added
 
 A reported test, added before it was run; no rule changed. See "Volatility test" above.
+
+### 2026-12-08: follow-up test, scores averaged over 12 months
+
+Written and committed after the v4 results and the random-score test were known, and
+**before** this variant was run. It is a disclosed follow-up; the reported result stays the
+v4 fund above.
+
+**Change:** rank on the average of the last **12** monthly scores instead of 3
+(`fund.score_smoothing: 12`). Every other rule is unchanged.
+
+**Why:** the model predicts 12-month returns, but the v4 fund replaces about a third of its
+holdings every month, so a stock is held for about 3 months on average. Its picks earned
++9.6% a year before costs and trading cost about 9.6% a year. Averaging scores over 12 months
+matches the holding period to the model's target. The 12 comes from the target, not from
+trying values: no other value will be run.
+
+**Fund tested:** the fund the rules picked in v4: composite score, explorers included, A$50m.
+The explorer decision is not re-run; the best-ideas rule is applied as written.
+
+**Runs** (all with `CSFM_FUND__SCORE_SMOOTHING=12 CSFM_DATA__FEATURES_DIR=data/features_explorers`):
+
+- `csfm fund --run-id v4_explorers --model composite --tag fund_composite_s12`
+- the same with `--cost-multiplier 2 --tag fund_composite_s12_costx2`
+- `csfm fund-check --run-id v4_explorers --model composite --tag check_s12`, whose random
+  funds also average their scores over 12 months
+
+**Reading:** the same pass or fail rules and the same random-score bar as above. The result is
+reported whatever it is.
+
+**Disclosure:** the change was chosen after seeing that trading costs erased the v4 fund's
+edge over 2021-2026, so a pass here is weaker evidence than a pass under the original rules.
