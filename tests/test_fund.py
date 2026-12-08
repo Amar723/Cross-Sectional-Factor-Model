@@ -8,6 +8,8 @@ import pytest
 
 from csfm.config import FundCfg
 from csfm.portfolio.fund import (
+    COST_PARTS,
+    TURNOVER_REASONS,
     Market,
     apply_drift_policy,
     apply_fees,
@@ -193,6 +195,16 @@ def test_best_ideas_compares_top_five_with_ranks_six_to_twenty():
     m.period_ret.loc[:, names(5)] = 0.03  # top 5 earn 2 points more each month
     out = best_ideas(m)
     assert out["months"] == 7 and np.isclose(out["mean_monthly_diff"], 0.02)
+
+
+def test_turnover_reasons_and_cost_parts_add_up():
+    res = simulate(_market(crash="S03"), F, tiered=False)
+    p = res.periods
+    reasons = p[[f"turnover_{k}" for k in TURNOVER_REASONS]].sum(axis=1)
+    assert np.allclose(reasons, p["turnover"])
+    assert np.allclose(p[list(COST_PARTS)].sum(axis=1), p["cost"])
+    assert np.isclose(p["turnover_entry"].iloc[0], 0.90)  # month one: everything is an entry
+    assert p["turnover_exit_stop"].sum() > 0  # S03's stop-loss sale is tagged as one
 
 
 @pytest.mark.parametrize("weighting", ["equal", "tiered"])

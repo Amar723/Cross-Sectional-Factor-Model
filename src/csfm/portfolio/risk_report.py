@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 
 from ..config import FundCfg
-from .fund import Market, SimResult, apply_fees
+from .fund import TURNOVER_REASONS, Market, SimResult, apply_fees
 
 STYLE = {
     "size (log mcap)": "log_mcap",
@@ -154,6 +154,30 @@ def write_report(
         f"| Longest time below a previous peak | {summary['longest_underwater_months']} months | |",
         f"| Before fees (after costs) | {pct(summary['cagr_gross_of_fees'])} a year | |",
         f"| Excess return t-stat | {summary['excess_t_stat']:.2f} | |",
+        "",
+        "## Where the return went (compound, a year)",
+        "",
+        "| Step | A year |",
+        "|---|---|",
+        f"| Return before costs | {pct(summary['cagr_before_costs'])} |",
+        *[
+            f"| {label} | {pct(-summary[f'cost_{k}_a_year'])} |"
+            for label, k in (("Brokerage", "brokerage"), ("Spread", "spread"), ("Impact", "impact"))
+        ],
+        f"| After costs | {pct(summary['cagr_gross_of_fees'])} |",
+        f"| Management fee | "
+        f"{pct(summary['cagr_after_mgmt_fee'] - summary['cagr_gross_of_fees'])} |",
+        f"| Performance fee | "
+        f"{pct(summary['cagr_net_of_fees'] - summary['cagr_after_mgmt_fee'])} |",
+        f"| After fees | {pct(summary['cagr_net_of_fees'])} |",
+        f"| Benchmark | {pct(summary['bench_cagr'])} |",
+        f"| After fees minus benchmark | {pct(summary['excess_cagr_net'])} |",
+        "",
+        "Turnover a month by reason (sum of buys and sells): "
+        + ", ".join(
+            f"{k.replace('_', ' ')} {summary[f'avg_monthly_turnover_{k}']:.1%}"
+            for k in TURNOVER_REASONS
+        ),
         "",
         "## Risk",
         "",

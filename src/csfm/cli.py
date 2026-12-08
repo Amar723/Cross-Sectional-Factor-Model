@@ -319,6 +319,28 @@ def fund(
     )
 
 
+@app.command("fund-check")
+def fund_check(
+    run_id: str = typer.Option("default", help="Run whose out-of-sample scores to use."),
+    model: str = typer.Option("composite", help="composite | lgbm"),
+    n: int = typer.Option(200, help="Number of random-score funds."),
+) -> None:
+    """Random-score funds and the capacity curve (docs/fund_rules.md, "Random-score test")."""
+    from .portfolio.fund_check import run_check
+
+    out = run_check(get_settings(), run_id, model, n=n)
+    real, share = out["real"], out["share_of_random_below_real"]
+    console.print(
+        f"[bold]{'MODEL ADDS VALUE' if out['model_adds_value'] else 'NO EVIDENCE OF SKILL'}"
+        f"[/bold]  before costs {real['cagr_before_costs']:+.1%}/yr beats "
+        f"{share['cagr_before_costs']:.0%} of {out['n_random']} random funds (median "
+        f"{out['random_median']['cagr_before_costs']:+.1%}); rho {out['rho']:.2f}; turnover "
+        f"{real['avg_monthly_turnover']:.0%} vs random "
+        f"{out['random_median']['avg_monthly_turnover']:.0%}/month -> "
+        f"runs/{run_id}/check_{model}"
+    )
+
+
 @app.command("screen")
 def screen(
     top: int = typer.Option(20), out: Path = typer.Option(Path("runs/datt_screen.csv"))

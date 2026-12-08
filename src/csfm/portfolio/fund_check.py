@@ -1,0 +1,208 @@
+"""Random-score funds and the capacity curve: "Random-score test" in ``docs/fund_rules.md``.
+
+Random scores keep the model's month-to-month persistence, so random funds trade about as
+much as the real one. Everything else (universe, prices, rules, costs, benchmark, cash) is
+the real fund's :class:`Market`, built once.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from pathlib import Path
+from typing import cast
+
+import numpy as np
+import pandas as pd
+
+from ..config import Settings
+from ..logging_setup import get_logger
+from .fund import (
+    COST_PARTS,
+    build_market,
+    choose_weighting,
+    load_scores,
+    simulate,
+    smoothed_ranks,
+    summarise,
+)
+
+log = get_logger(__name__)
+
+MEASURES = ("cagr_before_costs", "cagr_gross_of_fees", "cagr_net_of_fees", "excess_cagr_net")
+NAVS = (10e6, 25e6, 50e6, 100e6, 250e6)
+PASS_SHARE = 0.95  # pre-registered: beat at least 95% of random funds before costs
+CAPACITY_COLS = (
+    *MEASURES,
+    "avg_monthly_turnover",
+    "avg_monthly_cost",
+    *(f"{k}_a_year" for k in COST_PARTS),
+    "avg_cash",
+    "avg_names",
+)
+
+BLUE, INK, INK_2, GRID = "#257de0", "#191919", "#666666", "#e6e6e6"
+
+
+def score_persistence(scores: pd.Series) -> float:
+    """Average month-to-month rank correlation of raw scores, stocks scored in both months."""
+    wide = scores.unstack("symbol").sort_index()  # noqa: PD010
+    cors = [wide.iloc[i].corr(wide.iloc[i - 1], method="spearman") for i in range(1, len(wide))]
+    return float(np.nanmean(cors))
+
+
+def random_scores(scores: pd.Series, rho: float, seed: int) -> pd.Series:
+    """Per-stock AR(1) random scores with persistence ``rho``, only where the model scored."""
+    wide = scores.unstack("symbol").sort_index()  # noqa: PD010
+    z = np.random.default_rng(seed).standard_normal(wide.shape)
+    for t in range(1, len(z)):
+        z[t] = rho * z[t - 1] + np.sqrt(1.0 - rho**2) * z[t]
+    rand = pd.DataFrame(z, index=wide.index, columns=wide.columns).where(wide.notna())
+    return cast(pd.Series, rand.stack()).dropna()  # noqa: PD013
+
+
+def run_check(s: Settings, run_id: str, model: str, n: int = 200) -> dict:
+    """Real fund vs ``n`` random-score funds, and the real fund at each size in ``NAVS``."""
+    f = s.fund
+    scores = load_scores(s, run_id, model)
+    m = build_market(s, scores)
+    tiered, _ = choose_weighting(m, f)
+    real = summarise(simulate(m, f, tiered).periods, f)
+    rho = score_persistence(scores)
+
+    rows = []
+    for seed in range(n):
+        ranks = smoothed_ranks(random_scores(scores, rho, seed), f.score_smoothing)
+        sm = summarise(simulate(replace(m, ranks=ranks.reindex(m.reviews)), f, tiered).periods, f)
+        rows.append({"seed": seed, **{k: sm[k] for k in (*MEASURES, "avg_monthly_turnover")}})
+        if (seed + 1) % 25 == 0:
+            log.info("Random-score funds: %d/%d", seed + 1, n)
+    placebo = pd.DataFrame(rows)
+
+    cap_rows = []
+    for nav in NAVS:
+        fn = f.model_copy(update={"nav": nav})
+        sm = summarise(simulate(m, fn, tiered).periods, fn)
+        cap_rows.append({"nav": nav, **{k: sm[k] for k in CAPACITY_COLS}})
+    capacity = pd.DataFrame(cap_rows)
+
+    share_below = {k: float((placebo[k] < real[k]).mean()) for k in MEASURES}
+    summary = {
+        "run_id": run_id,
+        "model": model,
+        "tiered": tiered,
+        "n_random": n,
+        "rho": rho,
+        "real": {k: real[k] for k in (*MEASURES, "avg_monthly_turnover")},
+        "random_median": placebo.drop(columns="seed").median().to_dict(),
+        "random_95th": placebo.drop(columns="seed").quantile(PASS_SHARE).to_dict(),
+        "share_of_random_below_real": share_below,
+        "model_adds_value": share_below["cagr_before_costs"] >= PASS_SHARE,
+    }
+    out = Path(s.project_root) / "runs" / run_id / f"check_{model}"
+    out.mkdir(parents=True, exist_ok=True)
+    placebo.to_csv(out / "placebo.csv", index=False)
+    capacity.to_csv(out / "capacity.csv", index=False)
+    (out / "check_summary.json").write_text(json.dumps(summary, indent=2, default=str))
+    plot_placebo(placebo, real["cagr_before_costs"], out / "placebo.png")
+    plot_capacity(capacity, f.nav, out / "capacity.png")
+    log.info("Fund check %s/%s: %s", run_id, model, json.dumps(summary, default=str))
+    return summary
+
+
+def _axes(ax) -> None:
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    for side in ("left", "bottom"):
+        ax.spines[side].set_color(INK_2)
+    ax.tick_params(colors=INK_2, labelcolor=INK)
+    ax.grid(axis="y", color=GRID, linewidth=0.8)
+    ax.set_axisbelow(True)
+
+
+def plot_placebo(placebo: pd.DataFrame, real: float, path: Path) -> None:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    x = placebo["cagr_before_costs"] * 100
+    p95 = float(np.quantile(x, PASS_SHARE))
+    fig, ax = plt.subplots(figsize=(6.5, 3.2), dpi=200)
+    ax.hist(x, bins=25, color=BLUE, edgecolor="white", linewidth=1.0)
+    top = ax.get_ylim()[1]
+    ax.axvline(p95, color=INK_2, linestyle="--", linewidth=1.5)
+    ax.text(
+        p95,
+        top * 0.97,
+        f" 95th percentile {p95:+.1f}%\n (bar to pass)",
+        color=INK_2,
+        fontsize=8,
+        va="top",
+    )
+    ax.axvline(real * 100, color=INK, linewidth=2)
+    ax.text(
+        real * 100,
+        top * 0.72,
+        f" This fund {real * 100:+.1f}%",
+        color=INK,
+        fontsize=8,
+        va="top",
+        fontweight="bold",
+    )
+    _axes(ax)
+    ax.set_xlabel("Return a year before costs, %", color=INK)
+    ax.set_ylabel("Random-score funds", color=INK)
+    ax.set_title(
+        f"This fund vs {len(x)} random-score funds under the same rules",
+        color=INK,
+        fontsize=10,
+        loc="left",
+    )
+    fig.tight_layout()
+    fig.savefig(path)
+    plt.close(fig)
+
+
+def plot_capacity(capacity: pd.DataFrame, nav: float, path: Path) -> None:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    x, y = capacity["nav"] / 1e6, capacity["excess_cagr_net"] * 100
+    fig, ax = plt.subplots(figsize=(6.5, 3.2), dpi=200)
+    ax.axhline(0, color=INK_2, linewidth=1)
+    ax.plot(
+        x,
+        y,
+        color=BLUE,
+        linewidth=2,
+        marker="o",
+        markersize=7,
+        markeredgecolor="white",
+        markeredgewidth=1.5,
+    )
+    for xi, yi in zip(x, y, strict=True):
+        if xi in (x.iloc[0], nav / 1e6, x.iloc[-1]):
+            ax.annotate(
+                f"{yi:+.1f}%",
+                (xi, yi),
+                textcoords="offset points",
+                xytext=(0, 9),
+                ha="center",
+                fontsize=8,
+                color=INK,
+            )
+    ax.set_xscale("log")
+    ax.set_xticks(x, [f"A${v:g}m" for v in x])
+    ax.minorticks_off()
+    _axes(ax)
+    ax.set_xlabel("Fund size", color=INK)
+    ax.set_ylabel("After fees minus benchmark, % a year", color=INK)
+    ax.set_title(
+        "Return after fees minus benchmark, by fund size", color=INK, fontsize=10, loc="left"
+    )
+    fig.tight_layout()
+    fig.savefig(path)
+    plt.close(fig)

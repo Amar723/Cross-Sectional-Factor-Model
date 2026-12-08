@@ -151,18 +151,23 @@ def liquidity_cap(adv: pd.Series, f: FundCfg) -> pd.Series:
 # ---------------------------------------------------------------------------
 
 
-def trade_cost(
+COST_PARTS = ("cost_brokerage", "cost_spread", "cost_impact")
+TURNOVER_REASONS = ("entry", "exit_rank", "exit_stop", "exit_ineligible", "exit_cut", "resize")
+
+
+def trade_cost_parts(
     delta: pd.Series, adv: pd.Series, vol: pd.Series, half_spread_bps: pd.Series, f: FundCfg
-) -> float:
+) -> dict[str, float]:
     """Cost (fraction of NAV) of trading ``|delta|``: brokerage + half spread + sqrt impact.
 
-    A trade is split over as many days as needed (up to ``liquidity_days``) to stay at or
-    under ``liquidity_participation`` of daily value traded.
+    ``cost`` is the total; ``COST_PARTS`` split it. A trade is split over as many days as
+    needed (up to ``liquidity_days``) to stay at or under ``liquidity_participation`` of
+    daily value traded.
     """
     d = delta.abs()
     d = d[d > 0]
     if d.empty:
-        return 0.0
+        return dict.fromkeys(("cost", *COST_PARTS), 0.0)
     value = d * f.nav
     a = adv.reindex(d.index).astype(float)
     a = a.where(a > 0)
@@ -171,7 +176,19 @@ def trade_cost(
     impact = f.impact_vol_mult * vol.reindex(d.index).fillna(0.05) * np.sqrt(participation)
     spread = half_spread_bps.reindex(d.index).fillna(0.0).clip(lower=f.min_half_spread_bps)
     per_unit = f.brokerage_bps / 1e4 + spread / 1e4 + impact
-    return float((d * per_unit).sum() * f.cost_multiplier)
+    k = f.cost_multiplier
+    return {
+        "cost": float((d * per_unit).sum() * k),  # the total exactly as before the split
+        "cost_brokerage": float(d.sum() * f.brokerage_bps / 1e4 * k),
+        "cost_spread": float((d * spread).sum() / 1e4 * k),
+        "cost_impact": float((d * impact).sum() * k),
+    }
+
+
+def trade_cost(
+    delta: pd.Series, adv: pd.Series, vol: pd.Series, half_spread_bps: pd.Series, f: FundCfg
+) -> float:
+    return trade_cost_parts(delta, adv, vol, half_spread_bps, f)["cost"]
 
 
 def apply_fees(periods: pd.DataFrame, f: FundCfg) -> pd.DataFrame:
@@ -283,6 +300,7 @@ def simulate(m: Market, f: FundCfg, tiered: bool) -> SimResult:
 
         held = list(w.index)
         keep = [h for h in held if ranks.get(h, np.inf) <= f.sell_rank]
+        stop_sold: set[str] = set()
         # stop-loss review trigger
         for h in list(keep):
             px, b = _num(m.review_px.loc[d, h]), basis.get(h)
@@ -304,6 +322,7 @@ def simulate(m: Market, f: FundCfg, tiered: bool) -> SimResult:
                 )
                 if sold:
                     keep.remove(h)
+                    stop_sold.add(h)
         top = ranks.index[(ranks <= f.buy_rank).to_numpy()]
         buys = [str(s_) for s_ in top if s_ not in keep]
         book = sorted(set(keep) | set(buys), key=lambda x: ranks[x])
@@ -325,9 +344,27 @@ def simulate(m: Market, f: FundCfg, tiered: bool) -> SimResult:
         delta = new.reindex(new.index.union(w.index)).fillna(0.0) - w.reindex(
             new.index.union(w.index)
         ).fillna(0.0)
-        cost = trade_cost(delta, _row(m.adv, d), _row(m.vol, d), _row(m.half_spread_bps, d), f)
+        parts = trade_cost_parts(
+            delta, _row(m.adv, d), _row(m.vol, d), _row(m.half_spread_bps, d), f
+        )
+        cost = parts.pop("cost")
+        why = dict.fromkeys(TURNOVER_REASONS, 0.0)
         for key, dw in delta.items():
             sym = str(key)
+            if dw == 0:
+                continue
+            if float(w.get(sym, 0.0)) <= 0:
+                why["entry"] += dw
+            elif new.get(sym, 0.0) > 0:
+                why["resize"] += abs(dw)
+            elif sym in stop_sold:
+                why["exit_stop"] += -dw
+            elif sym not in ranks.index:
+                why["exit_ineligible"] += -dw
+            elif ranks[sym] > f.sell_rank:
+                why["exit_rank"] += -dw
+            else:  # cut to the 25-name cap, or a limit left it no weight
+                why["exit_cut"] += -dw
             if dw > 0:
                 p = _num(m.exec_px.loc[e, sym]) if sym in m.exec_px.columns else math.nan
                 old = float(w.get(sym, 0.0))
@@ -369,7 +406,9 @@ def simulate(m: Market, f: FundCfg, tiered: bool) -> SimResult:
                 "end": end,
                 "ret": total - 1.0,
                 "cost": cost,
+                **parts,
                 "turnover": float(delta.abs().sum()),
+                **{f"turnover_{k}": v for k, v in why.items()},
                 "n_names": len(new),
                 "cash": cash,
                 "top5": float(new.nlargest(5).sum()),
@@ -479,7 +518,17 @@ def summarise(periods: pd.DataFrame, f: FundCfg) -> dict:
         "avg_cash": float(p["cash"].mean()),
         "avg_top5": float(p["top5"].mean()),
         "total_perf_fees": float(p["perf_fee"].sum()),
+        # shortcut: the cost is added back without a month's cash interest on it (~0.3% of it)
+        "cagr_before_costs": cagr(gross + p["cost"]),
+        "cagr_after_mgmt_fee": cagr(
+            apply_fees(periods, f.model_copy(update={"perf_fee": 0.0}))["net_ret"]
+        ),
+        **{f"avg_monthly_turnover_{k}": float(p[f"turnover_{k}"].mean()) for k in TURNOVER_REASONS},
     }
+    # The before/after-costs gap, shared by each part's share of the total cost.
+    gap, total = out["cagr_before_costs"] - out["cagr_gross_of_fees"], float(p["cost"].sum())
+    for k in COST_PARTS:
+        out[f"{k}_a_year"] = gap * float(p[k].sum()) / total if total > 0 else 0.0
     out["pass_beats_benchmark"] = out["cagr_net_of_fees"] > out["bench_cagr"]
     out["pass_rolling_3y_positive"] = bool(len(roll) and roll.min() > 0)
     out["pass"] = out["pass_beats_benchmark"] and out["pass_rolling_3y_positive"]
@@ -594,6 +643,26 @@ def build_market(s: Settings, scores: pd.Series) -> Market:
     )
 
 
+def load_scores(s: Settings, run_id: str, model: str) -> pd.Series:
+    from ..ml.composite import load_composite_scores
+    from ..ml.lgbm_ranker import load_lgbm_scores
+
+    load = load_composite_scores if model == "composite" else load_lgbm_scores
+    scores = load(s, run_id)
+    if scores.empty:
+        raise RuntimeError(f"No {model} scores for run '{run_id}' -- run `csfm train {model}`.")
+    return scores
+
+
+def choose_weighting(m: Market, f: FundCfg) -> tuple[bool, dict]:
+    """Tiered weights only if configured, or if ``auto`` and the best-ideas test passes."""
+    bi = best_ideas(m)
+    tiered = f.weighting == "tiered" or (
+        f.weighting == "auto" and bi["t_stat"] > f.best_ideas_min_t and bi["mean_monthly_diff"] > 0
+    )
+    return tiered, bi
+
+
 def run_fund(
     s: Settings,
     run_id: str,
@@ -602,23 +671,13 @@ def run_fund(
     model: str = "composite",
 ) -> dict:
     """Simulate the fund rules on a run's out-of-sample scores and write outputs."""
-    from ..ml.composite import load_composite_scores
-    from ..ml.lgbm_ranker import load_lgbm_scores
-
     f = (
         s.fund
         if cost_multiplier is None
         else s.fund.model_copy(update={"cost_multiplier": cost_multiplier})
     )
-    load = load_composite_scores if model == "composite" else load_lgbm_scores
-    scores = load(s, run_id)
-    if scores.empty:
-        raise RuntimeError(f"No {model} scores for run '{run_id}' -- run `csfm train {model}`.")
-    m = build_market(s, scores)
-    bi = best_ideas(m)
-    tiered = f.weighting == "tiered" or (
-        f.weighting == "auto" and bi["t_stat"] > f.best_ideas_min_t and bi["mean_monthly_diff"] > 0
-    )
+    m = build_market(s, load_scores(s, run_id, model))
+    tiered, bi = choose_weighting(m, f)
     res = simulate(m, f, tiered)
     summary = summarise(res.periods, f)
     axso = m.extras.get("axso_period_ret")
