@@ -102,6 +102,36 @@ Beta, size, value, momentum and volatility exposures; sector weights; concentrat
 (top 5 weight, effective number of names); liquidity (share of the fund saleable in 1, 5, 10
 and 20 days); turnover and costs; stop-loss triggers.
 
+## Random-score test
+
+Added on 2026-12-08, after the fund results above were known (v4: fail) and **before** any
+random-score fund was run. It adds a reported test; no rule above changes.
+
+**Question:** does the model's ranking add anything beyond the rules, the universe and the costs?
+
+**Funds tested:** the fund these rules select, and the LightGBM fund without explorers. For
+v4 the rules select the composite score with explorers included: no worse after costs and
+fees (-1.9% vs -2.8% a year) and closer to Datt's sector mix (distance 0.738 vs 0.886).
+
+**Method:** 200 random-score funds, seeds 0 to 199. Each stock gets a score that carries over
+from month to month, `z_t = rho * z_(t-1) + sqrt(1 - rho^2) * noise`, where `rho` is the model's
+average month-to-month rank correlation of its raw scores (stocks scored in both months).
+Scores exist only where the model has a score (eligible stocks). Everything else is the real
+fund's: 3-month smoothing and ranking, every rule above, universe, prices, costs, benchmark,
+cash rate and weighting.
+
+**Measures:** compound annual return before costs (each month's trading cost added back to
+that month's return), after costs, after fees, and after fees minus the benchmark. The real
+fund's percentile is the share of random funds whose return is below it.
+
+**Reading:** the model adds value only if the real fund's return **before costs** beats at
+least 95% of the random funds. Otherwise the return before costs is attributed to the rules
+and the universe, not the model.
+
+**Also reported, not tested:** the random funds' median turnover next to the real fund's; the
+fund at A$10m, 25m, 50m, 100m and 250m; costs split into brokerage, spread and impact; and
+turnover split into entries, exits (by reason) and resizes.
+
 ## Change log
 
 None yet.
