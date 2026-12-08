@@ -324,21 +324,27 @@ def fund_check(
     run_id: str = typer.Option("default", help="Run whose out-of-sample scores to use."),
     model: str = typer.Option("composite", help="composite | lgbm"),
     n: int = typer.Option(200, help="Number of random-score funds."),
+    vol_test: bool = typer.Option(
+        False, "--vol-test", help='The "Volatility test" instead (composite runs only).'
+    ),
 ) -> None:
     """Random-score funds and the capacity curve (docs/fund_rules.md, "Random-score test")."""
-    from .portfolio.fund_check import run_check
+    from .portfolio.fund_check import run_check, volatility_scores
 
-    out = run_check(get_settings(), run_id, model, n=n)
-    real, share = out["real"], out["share_of_random_below_real"]
-    console.print(
-        f"[bold]{'MODEL ADDS VALUE' if out['model_adds_value'] else 'NO EVIDENCE OF SKILL'}"
-        f"[/bold]  before costs {real['cagr_before_costs']:+.1%}/yr beats "
-        f"{share['cagr_before_costs']:.0%} of {out['n_random']} random funds (median "
-        f"{out['random_median']['cagr_before_costs']:+.1%}); rho {out['rho']:.2f}; turnover "
-        f"{real['avg_monthly_turnover']:.0%} vs random "
-        f"{out['random_median']['avg_monthly_turnover']:.0%}/month -> "
-        f"runs/{run_id}/check_{model}"
-    )
+    s = get_settings()
+    vol = volatility_scores(s, run_id) if vol_test else {}
+    jobs: list = [(f"check_{k}", v) for k, v in vol.items()] or [(None, None)]
+    for tag, scores in jobs:
+        out = run_check(s, run_id, model, n=n, scores=scores, tag=tag)
+        real, share = out["real"], out["share_of_random_below_real"]
+        console.print(
+            f"[bold]{'MODEL ADDS VALUE' if out['model_adds_value'] else 'NO EVIDENCE OF SKILL'}"
+            f"[/bold]  before costs {real['cagr_before_costs']:+.1%}/yr beats "
+            f"{share['cagr_before_costs']:.0%} of {out['n_random']} random funds (median "
+            f"{out['random_median']['cagr_before_costs']:+.1%}); rho {out['rho']:.2f}; turnover "
+            f"{real['avg_monthly_turnover']:.0%} vs random "
+            f"{out['random_median']['avg_monthly_turnover']:.0%}/month -> {out['out_dir']}"
+        )
 
 
 @app.command("screen")

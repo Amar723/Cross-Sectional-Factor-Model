@@ -61,10 +61,43 @@ def random_scores(scores: pd.Series, rho: float, seed: int) -> pd.Series:
     return cast(pd.Series, rand.stack()).dropna()  # noqa: PD013
 
 
-def run_check(s: Settings, run_id: str, model: str, n: int = 200) -> dict:
-    """Real fund vs ``n`` random-score funds, and the real fund at each size in ``NAVS``."""
+def residualise(y: pd.Series, x: pd.Series) -> pd.Series:
+    """Per-date least-squares residual of ``y`` on ``x`` (with intercept), where both exist."""
+    xy = pd.concat({"y": y, "x": x}, axis=1).dropna()
+    by = xy.groupby(level="date")
+    xc, yc = xy["x"] - by["x"].transform("mean"), xy["y"] - by["y"].transform("mean")
+    b = (xc * yc).groupby(level="date").transform("sum") / (xc**2).groupby(level="date").transform(
+        "sum"
+    )
+    return (yc - b.fillna(0.0) * xc).rename("score")
+
+
+def volatility_scores(s: Settings, run_id: str) -> dict[str, pd.Series]:
+    """The two scores of the "Volatility test" in ``docs/fund_rules.md``, on the composite's rows."""
+    from ..factors.pipeline import load_features
+
+    rows = load_scores(s, run_id, "composite").index
+    x = load_features(s)[["gap_size", "vol_60d"]].reindex(rows)
+    return {
+        "vol_only": x["vol_60d"].dropna().rename("score"),
+        "gap_net_vol": residualise(x["gap_size"], x["vol_60d"]),
+    }
+
+
+def run_check(
+    s: Settings,
+    run_id: str,
+    model: str,
+    n: int = 200,
+    scores: pd.Series | None = None,
+    tag: str | None = None,
+) -> dict:
+    """Real fund vs ``n`` random-score funds, and the real fund at each size in ``NAVS``.
+
+    ``scores`` replaces the model's (the volatility test); ``tag`` names the output folder.
+    """
     f = s.fund
-    scores = load_scores(s, run_id, model)
+    scores = load_scores(s, run_id, model) if scores is None else scores
     m = build_market(s, scores)
     tiered, _ = choose_weighting(m, f)
     real = summarise(simulate(m, f, tiered).periods, f)
@@ -99,7 +132,8 @@ def run_check(s: Settings, run_id: str, model: str, n: int = 200) -> dict:
         "share_of_random_below_real": share_below,
         "model_adds_value": share_below["cagr_before_costs"] >= PASS_SHARE,
     }
-    out = Path(s.project_root) / "runs" / run_id / f"check_{model}"
+    out = Path(s.project_root) / "runs" / run_id / (tag or f"check_{model}")
+    summary["out_dir"] = str(out.relative_to(s.project_root))
     out.mkdir(parents=True, exist_ok=True)
     placebo.to_csv(out / "placebo.csv", index=False)
     capacity.to_csv(out / "capacity.csv", index=False)
