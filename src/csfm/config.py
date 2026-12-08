@@ -63,6 +63,11 @@ class PitUniverseCfg(BaseModel):
     # (hysteresis, so names near rank 100 don't flip in and out weekly).
     exclude_top_n_by_mcap: int = 100
     index_rank_buffer: int = 10
+    # Large-cap mode (an S&P/ASX 200 stand-in): when set, the universe is the top N by
+    # median value traded instead, and exclude_top_n_by_mcap is ignored. Value traded,
+    # not market cap, because pre-2018 share counts are survivors only while prices
+    # include delisted names. The buffer above applies to the new cut-off too.
+    include_top_n_by_adv: int | None = None
 
     position_size: float = 2_000_000.0  # AUD per name (ASSUMED)
     max_position_pct_of_mcap: float = 0.02  # own at most 2% of a company

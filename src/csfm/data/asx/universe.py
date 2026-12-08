@@ -59,6 +59,8 @@ REASONS = [
     "stale",
     "sparse",
     "pre_revenue",
+    "no_trades",  # large-cap mode (include_top_n_by_adv) only
+    "outside_top_n",  # large-cap mode only
 ]
 ELIGIBILITY_DIR = "universe_pit"
 
@@ -271,6 +273,11 @@ def compute_pit_eligibility(
     window = pit.adv_lookback_days
     min_mcap, min_adv = pit.min_mcap, pit.min_adv
     in_index_prev = np.zeros(m, dtype=bool)
+    top_n = pit.include_top_n_by_adv
+    cut = top_n or pit.exclude_top_n_by_mcap
+    labels = REASONS[:8]
+    if top_n:  # large-cap mode: mcap_rank holds the value-traded rank, in_asx100_proxy = in top N
+        labels = ["no_trades", "outside_top_n", *labels[2:]]
     frames: list[pd.DataFrame] = []
 
     for t in rebal:
@@ -289,21 +296,21 @@ def compute_pit_eligibility(
         price = c_last[i]
         cap = mcap[i]
 
-        rankable = np.isfinite(cap) & (cap > 0) & (since_row <= RANKABLE_MAX_STALE_DAYS)
+        by = adv if top_n else cap
+        rankable = np.isfinite(by) & (by > 0) & (since_row <= RANKABLE_MAX_STALE_DAYS)
         rank = np.full(m, np.nan)
         if rankable.any():
-            order = pd.Series(cap[rankable]).rank(ascending=False, method="first").to_numpy()
+            order = pd.Series(by[rankable]).rank(ascending=False, method="first").to_numpy()
             rank[rankable] = order
         in_index = rankable & (
-            (rank <= pit.exclude_top_n_by_mcap)
-            | (in_index_prev & (rank <= pit.exclude_top_n_by_mcap + pit.index_rank_buffer))
+            (rank <= cut) | (in_index_prev & (rank <= cut + pit.index_rank_buffer))
         )
         in_index_prev = in_index
 
         present = since_row <= RANKABLE_MAX_STALE_DAYS
         fail = [
             ~rankable,
-            in_index,
+            ~in_index if top_n else in_index,
             age < min_age,
             cap < min_mcap,
             ~(price >= pit.min_price),
@@ -311,7 +318,7 @@ def compute_pit_eligibility(
             since_trade > pit.max_days_since_trade,
             frac < pit.min_traded_days_frac,
         ]
-        reason = np.select(fail, REASONS[: len(fail)], default="")
+        reason = np.select(fail, labels, default="")
         frames.append(
             pd.DataFrame(
                 {

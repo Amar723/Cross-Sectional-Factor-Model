@@ -343,3 +343,14 @@ def test_asx_coverage_universe_comes_from_the_master(s):
     gone = uni[uni["symbol"] == "GONE"].iloc[0]
     assert gone["end_date"] == pd.Timestamp("2022-05-31")
     assert np.all(uni["start_date"] <= uni["end_date"])
+
+
+def test_large_cap_mode_keeps_the_top_n_by_value_traded_even_without_a_share_count(s):
+    s.universe.pit.include_top_n_by_adv = 6
+    specs = [*core_specs(), Spec("NOCAP", price=20.0, volume=2e6, shares_published="2023-06-01")]
+    elig = _run(s, specs)
+    d = "2022-03-07"
+    assert _row(elig, "NOCAP", d)["eligible"]  # ranked on value traded, no market cap needed
+    assert elig.loc[elig["date"] == pd.Timestamp(d), "in_asx100_proxy"].sum() == 6
+    for i in range(1, 7):
+        assert _row(elig, f"MID{i}", d)["reason"] == "outside_top_n"

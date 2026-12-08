@@ -1,0 +1,186 @@
+# ASX 200 weekly long/short: the ASX twin of the US S&P 500 model (5-day target, weekly
+# rebalance, train 2010-2020, test 2021-2025). Settings fixed before the first run and not
+# tuned on the test years. Writes to its own features dir so the Datt runs are untouched.
+# Usage: csfm --config conf/asx200_weekly.yaml universe build | features build | train lgbm ...
+# Override any field via env vars: CSFM_<SECTION>__<KEY> (double underscore for nesting)
+
+universe:
+  name: asx200_proxy          # top 200 by value traded, a stand-in for the S&P/ASX 200
+  currency: AUD
+  start_date: "2009-01-01"   # extra year of buffer for 252d rolling features
+  end_date: "2025-12-31"
+  # S&P/ASX Small Ordinaries; `csfm ingest asx-prices` stores eodhd.benchmark_code under this name
+  benchmark_symbol: XSO
+  rebalance_freq: W-MON       # weekly, Monday (snapped to the next trading day)
+  # QSM-3 point-in-time universe. All AUD. Reasoning: docs/asx_universe.md
+  pit:
+    exclude_top_n_by_mcap: 100        # stand-in for "outside the S&P/ASX 100"
+    index_rank_buffer: 20             # a member stays in until it falls past rank 220
+    include_top_n_by_adv: 200         # large-cap mode: replaces the exclusion above
+    position_size: 2_000_000          # ASSUMED per-name position, not a Datt figure
+    max_position_pct_of_mcap: 0.02    # => min market cap = 2m / 0.02 = A$100m
+    max_participation: 0.15           # 15% of median daily value traded
+    max_days_to_build: 10             # => min median daily value = 2m / (0.15*10) = A$1.33m
+    min_price: 0.50
+    min_listing_days: 120
+    adv_lookback_days: 60
+    min_traded_days_frac: 0.8
+    max_days_since_trade: 5
+    min_eligible_names: 150
+    exclude_pre_revenue_resources_biotech: false   # the index holds them; so do we
+    pre_revenue_threshold: 1_000_000
+    apply_to_features: true
+  delisting_spot_check: [DSH, ARI_OLD, VAH, HSO, SRX, AIO, FXJ]   # EODHD suffixes reused codes with _OLD; DSH, AIO absent from EODHD
+  delisting_spot_check_min: 5
+
+splits:
+  train_start: "2010-01-01"   # universe ranks on prices (delisted names included); pre-2018 dead names lack share counts, so their size/value features are set neutral
+  train_end: "2020-12-31"
+  test_start: "2021-01-01"
+  test_end: "2025-12-31"
+
+data:
+  root_dir: data
+  cache_dir: data/cache
+  prices_dir: data/prices
+  fundamentals_dir: data/fundamentals
+  features_dir: data/features_asx200
+  duckdb_path: data/csfm.duckdb
+  security_master_path: data/security_master.parquet
+  audit_path: data/audit_asx.json
+  universe_counts_path: data/universe_pit_counts_asx200.csv
+
+eodhd:                         # ASX prices + fundamentals (set EODHD_API_KEY)
+  api_key_env: EODHD_API_KEY
+  base_url: https://eodhd.com/api
+  exchange_code: AU            # confirmed live 2026-12-03
+  benchmark_code: AXSO.INDX    # S&P/ASX Small Ordinaries; stored as universe.benchmark_symbol
+  min_interval_seconds: 0.05
+  retry_attempts: 4
+  retry_backoff_seconds: 2.0
+  cache_ttl_days: 36500        # subscription cancelled after the Dec-2026 download: the saved replies are the source
+  timeout_seconds: 60
+
+factors:
+  winsorize_pct: [0.01, 0.99]
+  zscore_per_date: true
+  sector_neutralize: true
+  mcap_neutralize: true
+  fillna_neutral: true        # impute to 0 after z-scoring
+  fundamental_publication_lag_days: 90   # fallback only when a row has no report date
+  statement_frequency: annual            # EODHD ASX half-years reconcile to the audited year only ~62% of the time (docs/asx_universe.md)
+  use_report_dates: true                 # value visible from its report date, not period end
+  report_date_buffer_days: 1
+  statement_currency: AUD
+
+cv:
+  n_splits: 5
+  embargo_pct: 0.01
+  purge_horizon_days: 10      # calendar days a 5-trading-day label spans (7) plus margin
+
+label:
+  forward_horizon_days: 5      # 5-day forward return = 1 week
+  cross_sectional_demean: true
+  # EODHD gives no delisting reason, so every ASX delisting gets Shumway's (1997) -30%:
+  # conservative for takeovers, generous for failures. A sensitivity knob, not a fact.
+  delisting_return: -0.30
+  winsorize_pct: [0.01, 0.99]
+
+models:
+  composite:                   # frozen multi-signal score (csfm/ml/composite.py): the model in use
+    select_start: "2010-01-01"
+    select_end: "2019-12-31"   # every 12-month label known by Dec 2020, before the test period
+    fdr: 0.10                  # Benjamini-Hochberg across all factors
+    max_families: 5
+    nw_lags: 12                # Newey-West lags: 12-month labels overlap
+  lgbm:
+    objective: lambdarank
+    n_estimators: 1000
+    learning_rate: 0.05
+    num_leaves: 63
+    min_child_samples: 100
+    feature_fraction: 0.8
+    bagging_fraction: 0.8
+    bagging_freq: 5
+    lambda_l2: 1.0
+    early_stopping_rounds: 50
+    eval_at: [50]
+    n_jobs: -1
+    seed: 42
+  optuna:
+    n_trials: 30
+    timeout_seconds: 1800
+  tft:
+    enabled: false             # turn on once torch is installed
+    lookback_days: 60
+    hidden_size: 64
+    num_heads: 4
+    dropout: 0.1
+    learning_rate: 0.001
+    max_epochs: 30
+    batch_size: 1024
+    num_workers: 4
+  ensemble:
+    weights:
+      lgbm: 0.6
+      tft: 0.4
+
+portfolio:
+  top_n: 20                    # `csfm backtest` default: long-only, equal weight, top 20
+  long_quantile: 0.9
+  short_quantile: 0.1
+  gross_leverage: 2.0          # |long| + |short| = 2x
+  per_name_max_weight: 0.06    # ~20 names a side at gross 2 = 5% each; 1.5% would cut gross to ~0.6
+  sector_neutral: true
+  beta_neutral: true
+  turnover_penalty: 0.0010     # lambda_tc on |w - w_prev|_1
+
+fund:                          # pre-registered rules: docs/fund_rules.md (change only via its change log)
+  nav: 50_000_000              # A$ (assumption), constant
+  buy_rank: 20
+  sell_rank: 50
+  min_names: 15
+  max_names: 25
+  score_smoothing: 3           # months
+  cash_target: 0.10
+  cash_min: 0.05
+  cash_max: 0.15
+  max_weight_at_buy: 0.08
+  max_weight_drift: 0.10
+  sector_cap: 0.50
+  liquidity_days: 10
+  liquidity_participation: 0.20
+  drift_band: 0.015
+  weighting: auto              # best-ideas rule decides equal vs tiered
+  tier_sizes: [5, 10]
+  tier_weights: [0.08, 0.035]
+  best_ideas_min_t: 1.5
+  stop_from_cost: -0.25
+  stop_vs_bench_3m: -0.20
+  stop_keep_rank: 30
+  explorer_max_weight: 0.03
+  explorer_max_total: 0.40
+  brokerage_bps: 10
+  min_half_spread_bps: 20
+  impact_vol_mult: 0.5
+  cost_multiplier: 1.0
+  mgmt_fee: 0.0154
+  perf_fee: 0.205
+  cash_rate_path: reference/rba_cash_rate.csv
+  bench_rank_lo: 101
+  bench_rank_hi: 300
+
+costs:
+  fixed_bps: 5.0
+  half_spread_floor_bps: 2.0   # if Corwin-Schultz fails
+  impact_coefficient: 0.10     # cost = c * sqrt(participation)
+  short_borrow_bps: 50.0
+
+reporting:
+  output_dir: reports
+  benchmark: XSO
+  risk_free_rate: 0.02
+
+logging:
+  level: INFO
+  format: "[%(asctime)s] %(levelname)s %(name)s :: %(message)s"
