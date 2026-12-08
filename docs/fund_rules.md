@@ -231,11 +231,38 @@ The explorer decision is not re-run; the best-ideas rule is applied as written.
 
 - `csfm fund --run-id v4_explorers --model composite --tag fund_composite_s12`
 - the same with `--cost-multiplier 2 --tag fund_composite_s12_costx2`
-- `csfm fund-check --run-id v4_explorers --model composite --tag check_s12`, whose random
-  funds also average their scores over 12 months
+- the random-score test, whose random funds also average their scores over 12 months:
+  `run_check(get_settings(), "v4_explorers", "composite", tag="check_s12_composite")` from
+  Python, as `csfm fund-check` has no output-folder option (corrected after commit 17d7e27;
+  the method is unchanged)
 
 **Reading:** the same pass or fail rules and the same random-score bar as above. The result is
 reported whatever it is.
 
 **Disclosure:** the change was chosen after seeing that trading costs erased the v4 fund's
 edge over 2021-2026, so a pass here is weaker evidence than a pass under the original rules.
+
+**Result (run 2026-12-08 to 09): fail, narrowly.**
+
+| | v4, 3-month average | 12-month average |
+|---|---|---|
+| Before costs, a year | +9.6% | +9.9% |
+| Trading costs, a year | 9.6% | 6.1% |
+| After costs and fees, a year | -1.9% | +1.7% |
+| Benchmark, a year | +1.8% | +1.8% |
+| Growth of $10,000 (benchmark $11,131) | $8,927 | $11,073 |
+| Worst rolling 3-year return | -27.0% | -27.0% |
+| Monthly turnover | 68% | 40% |
+| Costs doubled, after fees | -11.2% | -4.5% |
+| Random funds beaten before costs (bar 95%) | 98% | 96.5% |
+
+- Fails both rules: 0.1 points a year behind the benchmark (t-stat of monthly excess returns
+  +0.20), and the worst 3-year stretch is still -27%.
+- The ranking still beats the random funds, which also average over 12 months.
+- Turnover fell less than the 12-month target implies. Sales on rank fell from 19% to 4% of
+  the fund a month, but buying new top-20 names still turns over 19% a month, matched mostly
+  by cuts back to 25 names (7%) and stocks leaving the universe (5%).
+- Reported, not used (the rules fix A$50m): after costs and fees A$10m +2.5%, A$25m +2.0%,
+  A$100m +1.5%, A$250m +3.2% a year.
+- Outputs: `runs/v4_explorers/fund_composite_s12`, `fund_composite_s12_costx2`,
+  `check_s12_composite`.
