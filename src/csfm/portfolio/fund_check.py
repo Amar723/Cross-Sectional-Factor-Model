@@ -125,31 +125,33 @@ def plot_placebo(placebo: pd.DataFrame, real: float, path: Path) -> None:
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+    import matplotlib.ticker
 
     x = placebo["cagr_before_costs"] * 100
     p95 = float(np.quantile(x, PASS_SHARE))
     fig, ax = plt.subplots(figsize=(6.5, 3.2), dpi=200)
-    ax.hist(x, bins=25, color=BLUE, edgecolor="white", linewidth=1.0)
-    top = ax.get_ylim()[1]
-    ax.axvline(p95, color=INK_2, linestyle="--", linewidth=1.5)
-    ax.text(
-        p95,
-        top * 0.97,
-        f" 95th percentile {p95:+.1f}%\n (bar to pass)",
-        color=INK_2,
-        fontsize=8,
-        va="top",
-    )
-    ax.axvline(real * 100, color=INK, linewidth=2)
-    ax.text(
-        real * 100,
-        top * 0.72,
-        f" This fund {real * 100:+.1f}%",
-        color=INK,
-        fontsize=8,
-        va="top",
-        fontweight="bold",
-    )
+    counts, _, _ = ax.hist(x, bins=25, color=BLUE, edgecolor="white", linewidth=1.0)
+    top = float(np.max(counts)) * 1.35  # headroom so the labels sit above every bar
+    ax.set_ylim(0, top)
+    ax.yaxis.set_major_locator(matplotlib.ticker.MaxNLocator(integer=True))
+    # The line further right gets its label on its right, the other on its left: no overlap.
+    real_right = real * 100 >= p95
+    for xv, text, colour, style, weight, right in (
+        (p95, f"95th percentile {p95:+.1f}%\n(bar to pass)", INK_2, "--", "normal", not real_right),
+        (real * 100, f"This fund\n{real * 100:+.1f}%", INK, "-", "bold", real_right),
+    ):
+        ax.axvline(xv, color=colour, linestyle=style, linewidth=2 if style == "-" else 1.5)
+        ax.annotate(
+            text,
+            (xv, top * 0.97),
+            xytext=(5 if right else -5, 0),
+            textcoords="offset points",
+            color=colour,
+            fontsize=8,
+            va="top",
+            ha="left" if right else "right",
+            fontweight=weight,
+        )
     _axes(ax)
     ax.set_xlabel("Return a year before costs, %", color=INK)
     ax.set_ylabel("Random-score funds", color=INK)
@@ -199,7 +201,7 @@ def plot_capacity(capacity: pd.DataFrame, nav: float, path: Path) -> None:
     ax.minorticks_off()
     _axes(ax)
     ax.set_xlabel("Fund size", color=INK)
-    ax.set_ylabel("After fees minus benchmark, % a year", color=INK)
+    ax.set_ylabel("% a year", color=INK)
     ax.set_title(
         "Return after fees minus benchmark, by fund size", color=INK, fontsize=10, loc="left"
     )
