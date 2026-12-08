@@ -134,4 +134,43 @@ turnover split into entries, exits (by reason) and resizes.
 
 ## Change log
 
-None yet.
+### 2026-12-05: composite score added after LightGBM failed (commit e03aa39)
+
+**Change:** a frozen composite score was added as an alternative to LightGBM. It is chosen
+once, on January 2010 to December 2019 only: each factor's monthly rank IC against the
+12-month return, Newey-West t-stat, kept if it survives Benjamini-Hochberg at 10% false
+discovery rate, one factor per family, at most five, equal-weighted signed z-scores. If any
+factor qualifies, the fund uses the composite; if none does, it stays on LightGBM.
+
+**Why:** LightGBM showed no out-of-sample skill (run `fund12m`: test rank IC -0.05).
+
+**Result before the change:** LightGBM fund, after costs and fees, -5.5% a year without
+explorers and -2.5% with them (the explorer test picked "with"), against +1.9% for the
+benchmark. Fail.
+
+**Disclosure:** single-factor ICs over 2021-2026 were looked at while diagnosing LightGBM.
+The selection window cannot see them, but the decision to add a composite was made after
+seeing the test period.
+
+### 2026-12-05 to 2026-12-07: data fixes changed which fund the rules pick
+
+Not rule changes, but each one changed the outcome of a pre-registered decision, so all are
+listed. Each fix is its own commit, with the bug it fixes.
+
+| Runs | Data | Score the rules pick | Explorer test | Fund after costs and fees |
+|---|---|---|---|---|
+| `fund12m*` | before the fixes | LightGBM (no factor qualified) | included | -2.5% a year |
+| `v3_*` | stray price rows removed (3c7e7b2) | composite | excluded (-2.4% vs -2.1%) | -2.1% a year |
+| `v4_*` | also sector names and partition rewrites (15c1fe4) | composite | included (-1.9% vs -2.8%; distance 0.738 vs 0.886) | -1.9% a year |
+
+- After the price fix, factors began to pass the selection rule (`v2`: four signals; `v3` and
+  `v4`: three without explorers). With explorers the rule picks one signal only,
+  `gap_size`: the absolute overnight return (previous close to that day's open).
+- The benchmark is +1.9% a year in `fund12m` and +1.8% in `v3` and `v4`.
+- `v3` was run on 2026-12-07 while the 15c1fe4 fixes were still being made. `v4` has all
+  of them and is the reported result.
+- Every version fails.
+
+### 2026-12-08: random-score test added (commit 8ec0ac6)
+
+A reported test, added before it was run; no rule changed. See "Random-score test" above.
