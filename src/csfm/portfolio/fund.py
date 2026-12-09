@@ -549,8 +549,13 @@ def write_outputs(out_dir: Path, res: SimResult, summary: dict, f: FundCfg) -> N
 # ---------------------------------------------------------------------------
 
 
-def build_market(s: Settings, scores: pd.Series) -> Market:
-    """Align prices, eligibility, scores, the cash rate and the benchmark on review dates."""
+def build_market(s: Settings, scores: pd.Series, pre_test: bool = False) -> Market:
+    """Align prices, eligibility, scores, the cash rate and the benchmark on review dates.
+
+    ``pre_test`` builds the fund on ``splits.train_start`` to ``train_end`` from prices dated
+    before the test starts, for decisions made before it: a stock halted in late 2020 is
+    not yet known to resume or delist in 2021.
+    """
     from ..data.asx.universe import load_eligibility
     from ..data.store import load_prices
     from ..ml.labels import holding_returns
@@ -561,10 +566,14 @@ def build_market(s: Settings, scores: pd.Series) -> Market:
     prices = load_prices(s)
     prices["symbol"] = prices["symbol"].astype(str)
     prices["date"] = pd.to_datetime(prices["date"])
+    if pre_test:
+        prices = prices[prices["date"] < pd.Timestamp(s.splits.test_start)]
+        lo, hi = pd.Timestamp(s.splits.train_start), pd.Timestamp(s.splits.train_end)
+    else:
+        lo, hi = pd.Timestamp(s.splits.test_start), pd.Timestamp(s.splits.test_end)
     cal = pd.DatetimeIndex(np.sort(prices["date"].unique()))
 
     sd = pd.DatetimeIndex(scores.index.get_level_values("date").unique()).sort_values()
-    lo, hi = pd.Timestamp(s.splits.test_start), pd.Timestamp(s.splits.test_end)
     reviews = sd[(sd >= lo) & (sd <= hi)]
     pos = np.minimum(cal.searchsorted(reviews, side="right"), len(cal) - 1)
     execs = cal[pos]  # next trading day; the last data day for a review on it
@@ -654,13 +663,47 @@ def load_scores(s: Settings, run_id: str, model: str) -> pd.Series:
     return scores
 
 
-def choose_weighting(m: Market, f: FundCfg) -> tuple[bool, dict]:
-    """Tiered weights only if configured, or if ``auto`` and the best-ideas test passes."""
-    bi = best_ideas(m)
+def pre_test_market(s: Settings, scores: pd.Series) -> Market | None:
+    """The fund before the test period, for decisions; None if the model has no scores there."""
+    d = scores.index.get_level_values("date")
+    lo, hi = pd.Timestamp(s.splits.train_start), pd.Timestamp(s.splits.train_end)
+    return build_market(s, scores, pre_test=True) if ((d >= lo) & (d <= hi)).any() else None
+
+
+def choose_weighting(pre: Market | None, f: FundCfg) -> tuple[bool, dict]:
+    """Tiered weights only if configured, or if ``auto`` and the best-ideas test passes.
+
+    ``pre`` is :func:`pre_test_market`, so the test period never decides the weighting. With
+    no pre-test scores (LightGBM's walk-forward starts in the test) there is no test: equal.
+    """
+    nan = float("nan")
+    bi = (
+        best_ideas(pre)
+        if pre is not None
+        else {"months": 0, "mean_monthly_diff": nan, "t_stat": nan}
+    )
     tiered = f.weighting == "tiered" or (
         f.weighting == "auto" and bi["t_stat"] > f.best_ideas_min_t and bi["mean_monthly_diff"] > 0
     )
     return tiered, bi
+
+
+def choose_explorers(
+    without: tuple[Settings, pd.Series], with_: tuple[Settings, pd.Series], f: FundCfg
+) -> dict:
+    """Include explorers only if the fund with them is no worse after costs and fees on the
+    pre-test window (docs/fund_rules.md, "Explorers"). Each pair is a run's settings and scores.
+    """
+    out: dict[str, Any] = {"window": [without[0].splits.train_start, without[0].splits.train_end]}
+    for key, (s_, scores) in (("without", without), ("with", with_)):
+        pre = pre_test_market(s_, scores)
+        if pre is None:
+            raise RuntimeError("No scores before the test period: the explorer test cannot run.")
+        tiered, bi = choose_weighting(pre, f)
+        net = summarise(simulate(pre, f, tiered).periods, f)["cagr_net_of_fees"]
+        out[key] = {"cagr_net_of_fees": net, "tiered": tiered, "best_ideas": bi}
+    out["include"] = out["with"]["cagr_net_of_fees"] >= out["without"]["cagr_net_of_fees"]
+    return out
 
 
 def run_fund(
@@ -676,8 +719,9 @@ def run_fund(
         if cost_multiplier is None
         else s.fund.model_copy(update={"cost_multiplier": cost_multiplier})
     )
-    m = build_market(s, load_scores(s, run_id, model))
-    tiered, bi = choose_weighting(m, f)
+    scores = load_scores(s, run_id, model)
+    m = build_market(s, scores)
+    tiered, bi = choose_weighting(pre_test_market(s, scores), f)
     res = simulate(m, f, tiered)
     summary = summarise(res.periods, f)
     axso = m.extras.get("axso_period_ret")

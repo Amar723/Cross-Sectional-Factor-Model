@@ -15,7 +15,9 @@ from csfm.portfolio.fund import (
     apply_fees,
     apply_limits,
     best_ideas,
+    choose_weighting,
     liquidity_cap,
+    pre_test_market,
     simulate,
     smoothed_ranks,
     target_weights,
@@ -213,3 +215,65 @@ def test_weights_respect_the_purchase_and_drift_limits(weighting):
     first = res.holdings[res.holdings["date"] == res.holdings["date"].min()]
     assert first["weight"].max() <= F.max_weight_at_buy + 1e-9  # at purchase
     assert res.holdings["weight"].max() <= F.max_weight_drift + 1e-9  # after drift
+
+
+def _store(after_2020: str, seed: int = 0) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series]:
+    """Prices, eligibility and scores for 30 names, 2018-2022. Identical before 2021;
+    ``after_2020`` = "resumes" or "dies" for S00 (halted from 2020-11-16), and "dies" also
+    scrambles everyone's later prices."""
+    rng = np.random.default_rng(seed)
+    days = pd.bdate_range("2018-01-01", "2022-12-30")
+    syms = names(30)
+    adj = pd.DataFrame(
+        np.exp(np.cumsum(rng.normal(0, 0.02, (len(days), len(syms))), axis=0)), days, syms
+    )
+    later = days >= "2021-01-01"
+    halted = (days >= "2020-11-16") & (days < "2021-03-01")
+    adj.loc[halted, "S00"] = np.nan
+    if after_2020 == "dies":
+        adj.loc[later, "S00"] = np.nan
+        adj.loc[later] *= rng.uniform(0.2, 5.0, len(syms))
+    px = adj.stack().rename("adj_close").rename_axis(["date", "symbol"]).reset_index()  # noqa: PD013
+    px = px.assign(close=px["adj_close"], high=px["adj_close"] * 1.01, low=px["adj_close"] * 0.99)
+    reviews = pd.date_range("2018-01-01", "2022-12-01", freq="BMS")
+    elig = pd.DataFrame(
+        [
+            {
+                "date": d,
+                "symbol": s_,
+                "adv_median": 1e8,
+                "sector": f"sec{i % 5}",
+                "is_pre_revenue": False,
+                "mcap": 1e9,
+                "mcap_rank": 101 + i,
+            }
+            for d in reviews
+            for i, s_ in enumerate(syms)
+        ]
+    )
+    idx = pd.MultiIndex.from_product([reviews, syms], names=["date", "symbol"])
+    scores = pd.Series(np.random.default_rng(1).normal(size=len(idx)), idx, name="score")
+    return px, elig, scores
+
+
+def test_decisions_before_2021_cannot_see_2021_onwards(tmp_settings, monkeypatch):
+    s = tmp_settings
+    s.splits.train_start, s.splits.train_end = "2018-01-01", "2020-12-31"
+    s.splits.test_start, s.splits.test_end = "2021-01-01", "2022-12-31"
+    s.label.delisting_return = -0.30
+    built = {}
+    for case in ("resumes", "dies"):
+        px, elig, scores = _store(case)
+        monkeypatch.setattr("csfm.data.store.load_prices", lambda _s, px=px: px.copy())
+        monkeypatch.setattr("csfm.data.asx.universe.load_eligibility", lambda _s, e=elig: e.copy())
+        built[case] = pre_test_market(s, scores)
+    a, b = built["resumes"], built["dies"]
+    assert a is not None and b is not None
+    assert a.execs.max() < pd.Timestamp("2021-01-01")
+    pd.testing.assert_frame_equal(a.period_ret, b.period_ret)
+    pd.testing.assert_series_equal(a.bench_ret, b.bench_ret)
+    assert choose_weighting(a, F) == choose_weighting(b, F)
+    # LightGBM: scores only from the test period on, so no test and equal weights
+    assert pre_test_market(s, scores[scores.index.get_level_values("date") >= "2021-01-01"]) is None
+    tiered, bi = choose_weighting(None, F)
+    assert not tiered and bi["months"] == 0

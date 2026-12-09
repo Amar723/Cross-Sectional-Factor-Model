@@ -192,7 +192,7 @@ def write_report(
         f"| Trading costs a year | {summary['avg_monthly_cost'] * 12:.1%} |",
         f"| Stop-loss reviews triggered / sold | {summary['stop_triggers']} / "
         f"{summary['stop_sales']} |",
-        f"| Best-ideas test (top 5 minus ranks 6-20) | "
+        f"| Best-ideas test before the test period (top 5 minus ranks 6-20) | "
         f"{summary['best_ideas']['mean_monthly_diff']:+.2%} a month, "
         f"t = {summary['best_ideas']['t_stat']:.2f} -> "
         f"{'tiered' if summary['tiered'] else 'equal'} weights |",

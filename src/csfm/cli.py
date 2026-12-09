@@ -319,6 +319,38 @@ def fund(
     )
 
 
+@app.command("fund-explorers")
+def fund_explorers(
+    run_id: str = typer.Option(..., help="Run without explorers."),
+    explorers_run_id: str = typer.Option(..., help="Run with explorers."),
+    explorers_features_dir: str = typer.Option(
+        "data/features_explorers", help="Features (and eligibility) folder of the explorer run."
+    ),
+    model: str = typer.Option("composite", help="composite | lgbm"),
+) -> None:
+    """Explorer decision on the pre-test window (docs/fund_rules.md, "Explorers")."""
+    import json
+
+    from .portfolio.fund import choose_explorers, load_scores
+
+    s = get_settings()
+    s_exp = s.model_copy(deep=True)
+    s_exp.data.features_dir = str((s.project_root / explorers_features_dir).resolve())
+    out = choose_explorers(
+        (s, load_scores(s, run_id, model)),
+        (s_exp, load_scores(s_exp, explorers_run_id, model)),
+        s.fund,
+    )
+    path = Path(s.project_root) / "runs" / explorers_run_id / "explorer_decision.json"
+    path.write_text(json.dumps(out, indent=2, default=str))
+    console.print(
+        f"[bold]{'INCLUDE' if out['include'] else 'EXCLUDE'} explorers[/bold]  "
+        f"{out['window'][0]} to {out['window'][1]}, after costs and fees: with "
+        f"{out['with']['cagr_net_of_fees']:+.1%}/yr, without "
+        f"{out['without']['cagr_net_of_fees']:+.1%}/yr -> {path.relative_to(s.project_root)}"
+    )
+
+
 @app.command("fund-check")
 def fund_check(
     run_id: str = typer.Option("default", help="Run whose out-of-sample scores to use."),

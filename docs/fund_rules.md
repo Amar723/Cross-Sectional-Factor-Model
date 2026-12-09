@@ -31,8 +31,10 @@ are ours, not Datt's.
 - 90% invested, **10% cash** target earning the RBA cash rate. Cash may drift between 5% and 15%.
 - Equal weight across holdings, unless the best-ideas test passes (below), in which case:
   top 5 at 8% each, next 10 at 3.5% each, the rest share what is left (about 2.1% each).
-- **Best-ideas test:** over the test period, the model's top 5 must beat its ranks 6 to 20
-  (monthly holding-period returns) with a t-stat above 1.5. Decided once, by this rule.
+- **Best-ideas test:** over January 2018 to December 2020, before the test period, the model's
+  top 5 must beat its ranks 6 to 20 (monthly holding-period returns) with a t-stat above 1.5.
+  Decided once, by this rule. A model with no scores before 2021 (LightGBM) has no test and is
+  equal weight. *Changed 2026-12-09; see the change log.*
 
 ## Hard limits
 
@@ -59,11 +61,10 @@ kept otherwise. Every trigger is logged with what happened next.
 
 ## Explorers
 
-Run the fund with pre-revenue miners and biotechs excluded and included. Include them only if
-the included run is **no worse after costs and fees** and its average sector mix over the final
-12 months is **closer to Datt's** (October 2026 report: Materials 44.8%, Financials 12.3%,
-Health Care 10.7%, Information Technology 3.5%, Real Estate 3.1%, Consumer Discretionary 2.1%,
-cash 23.4%), measured as the sum of absolute differences in sector weights.
+Run the fund with pre-revenue miners and biotechs excluded and included over January 2018 to
+December 2020, before the test period, using only prices known by then. Include them only if
+the included run is **no worse after costs and fees** (`csfm fund-explorers`).
+*Changed 2026-12-09; see the change log.*
 
 ## Costs
 
@@ -111,7 +112,9 @@ random-score fund was run. It adds a reported test; no rule above changes.
 
 **Funds tested:** the fund these rules select, and the LightGBM fund without explorers. For
 v4 the rules select the composite score with explorers included: no worse after costs and
-fees (-1.9% vs -2.8% a year) and closer to Datt's sector mix (distance 0.738 vs 0.886).
+fees (-1.9% vs -2.8% a year) and closer to Datt's sector mix (distance 0.738 vs 0.886). That
+choice used the test period; since 2026-12-09 the rules select the fund without explorers
+(see the change log).
 
 **Method:** 200 random-score funds, seeds 0 to 199. Each stock gets a score that carries over
 from month to month, `z_t = rho * z_(t-1) + sqrt(1 - rho^2) * noise`, where `rho` is the model's
@@ -137,7 +140,7 @@ turnover split into entries, exits (by reason) and resizes.
 Added on 2026-12-08, after the random-score test results were known and **before** any fund
 below was run. It adds a reported test; no rule above changes.
 
-**Why:** the fund these rules select (v4: composite score, explorers included) beat 98% of
+**Why:** the fund these rules selected on 2026-12-08 (v4: composite score, explorers included) beat 98% of
 random-score funds before costs (+9.6% a year against a 95th percentile of +8.4%). Its only
 signal, `gap_size` (the absolute overnight return), is close to a volatility measure, and the
 fund's average 60-day volatility exposure is +0.46. The random-score test cannot tell
@@ -291,3 +294,52 @@ never chose a parameter. It did move each refit's early stopping.
 | Test rank IC, 2021-2026 | -0.008 | -0.005 |
 
 LightGBM still shows no out-of-sample skill. Its fund and random-score test were not re-run.
+
+### 2026-12-09: best-ideas and explorer decisions made before the test period
+
+**Change:** both decisions now use January 2018 to December 2020 only, from prices known by
+the end of 2020 (`csfm fund-explorers`, and `pre_test_market` in `portfolio/fund.py`).
+
+- **Best-ideas test.** Was: "over the test period, the model's top 5 must beat its ranks 6 to
+  20 (monthly holding-period returns) with a t-stat above 1.5". Now the same test over 2018 to
+  2020. LightGBM has no scores before 2021, so it has no test and stays equal weight.
+- **Explorers.** Was: include them only if the included run is no worse after costs and fees
+  over the test period **and** its sector mix over the final 12 months is closer to Datt's
+  October 2026 report. Now: no worse after costs and fees over 2018 to 2020. The sector-mix
+  condition is dropped: Datt's Small Companies Fund launched in late 2023, so no mix existed
+  in 2020, and its 2026 mix reflects what worked in 2021-2026.
+
+**Why:** both decisions read test-period results, so the fund run from January 2021 depended
+on returns up to November 2026. A manager in 2021 could not have made them.
+
+**Disclosure:** written after every result above was known. The 2018 start is the LightGBM
+training window (before 2018 the universe is survivors only); no other window was run. The
+composite's signals were chosen on 2010 to 2019, so 2018 to 2020 is partly in-sample for it.
+
+**Decisions:**
+
+| Decision | On the test period (before) | On 2018 to 2020 (now) |
+|---|---|---|
+| Best-ideas t-stat, without explorers | 0.84: equal | 1.22: equal |
+| Best-ideas t-stat, with explorers | -1.30: equal | -0.55: equal |
+| Explorers, after costs and fees a year | with -1.9%, without -2.8%: **include** | with -3.2%, without +4.5%: **exclude** |
+
+**Result: still fails.** The rules now select the composite **without** explorers (`v4_base`,
+equal weight, the same fund as `v4_base/fund_composite`):
+
+| 2021-2026 | Before: with explorers | Now: without |
+|---|---|---|
+| Before costs, a year | +9.6% | +3.4% |
+| Trading costs, a year | 9.6% | 4.6% |
+| After costs and fees, a year | -1.9% | -2.8% |
+| Benchmark, a year | +1.8% | +1.8% |
+| Growth of $10,000 (benchmark $11,131) | $8,927 | $8,440 |
+| Worst rolling 3-year return | -27.0% | -28.4% |
+| Monthly turnover | 68% | 32% |
+| Costs doubled, after fees | -11.2% | -6.9% |
+| Random funds beaten before costs (bar 95%) | 98% | pending: run in progress |
+
+- The volatility test and the 12-month follow-up were run on the fund with explorers; they
+  stay as reported and are not re-run for the fund without them.
+- Outputs: `runs/v4_explorers/explorer_decision.json`, `runs/v4_base/fund_composite_pit`,
+  `fund_composite_pit_costx2`, `check_composite`.

@@ -22,6 +22,7 @@ from .fund import (
     build_market,
     choose_weighting,
     load_scores,
+    pre_test_market,
     simulate,
     smoothed_ranks,
     summarise,
@@ -99,7 +100,7 @@ def run_check(
     f = s.fund
     scores = load_scores(s, run_id, model) if scores is None else scores
     m = build_market(s, scores)
-    tiered, _ = choose_weighting(m, f)
+    tiered, _ = choose_weighting(pre_test_market(s, scores), f)
     real = summarise(simulate(m, f, tiered).periods, f)
     rho = score_persistence(scores)
 
