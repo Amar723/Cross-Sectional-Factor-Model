@@ -266,3 +266,28 @@ edge over 2021-2026, so a pass here is weaker evidence than a pass under the ori
   A$100m +1.5%, A$250m +3.2% a year.
 - Outputs: `runs/v4_explorers/fund_composite_s12`, `fund_composite_s12_costx2`,
   `check_s12_composite`.
+
+### 2026-12-09: LightGBM look-ahead removed from tuning and early stopping
+
+Not a rule change: a leak fix. It does not touch the composite, so the fund these rules pick
+and every result reported above are unchanged.
+
+**Bug:** labels are 12-month returns, so a row dated in 2020 carries returns from 2021.
+LightGBM's tuning window (2018 to 2020) kept those rows, so its cross-validation scored
+parameters partly on test-period returns. In each yearly refit, the rows just before the
+early-stopping slice had labels running into that slice.
+
+**Fix:** a training row is used only if its label ends before the period it is judged on:
+before January 2021 for tuning, before the early-stopping slice in each refit. The tuning
+window now ends at December 2019. A label spans at most 369 calendar days in our data;
+the purge is 380.
+
+**Impact:** every reported LightGBM run used the default parameters, not Optuna, so the leak
+never chose a parameter. It did move each refit's early stopping.
+
+| `v4_base` (no explorers) | before | after (`v4_base_purged`) |
+|---|---|---|
+| Tuning cross-validation rank IC | 0.030 | 0.010 |
+| Test rank IC, 2021-2026 | -0.008 | -0.005 |
+
+LightGBM still shows no out-of-sample skill. Its fund and random-score test were not re-run.

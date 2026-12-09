@@ -200,7 +200,12 @@ def train_lgbm(
         feature_cols=ds.feature_cols,
     )
     train_ds, test_ds = split_train_test(
-        known_ds, s.splits.train_start, s.splits.train_end, s.splits.test_start, s.splits.test_end
+        known_ds,
+        s.splits.train_start,
+        s.splits.train_end,
+        s.splits.test_start,
+        s.splits.test_end,
+        purge_days=s.cv.purge_horizon_days,
     )
     cv = PurgedKFold.from_settings(s)
     base = _params_from_settings(s)
@@ -262,12 +267,18 @@ def train_lgbm(
     }
 
 
-def _fit_on(params: dict[str, Any], ds: TrainingDataset, mask: np.ndarray) -> lgb.LGBMRanker:
-    """Fit on the masked rows; the last 15% of their dates is the early-stopping set."""
+def _fit_on(
+    params: dict[str, Any], ds: TrainingDataset, mask: np.ndarray, span: pd.Timedelta
+) -> lgb.LGBMRanker:
+    """Fit on the masked rows; the last 15% of their dates is the early-stopping set.
+
+    Fit rows whose label (``span`` long) reaches that set are purged, so early stopping
+    is judged on returns the fit never saw.
+    """
     dates = pd.DatetimeIndex(ds.dates[mask])
     uniq = dates.unique().sort_values()
     cut = uniq[min(len(uniq) - 1, int(0.85 * len(uniq)))]
-    fit, val = mask & (ds.dates < cut), mask & (ds.dates >= cut)
+    fit, val = mask & (ds.dates + span < cut), mask & (ds.dates >= cut)
     model, _ = _fit_one(
         params,
         ds.X.loc[fit],
@@ -304,7 +315,7 @@ def _walk_forward(
         rows = np.asarray((dates >= lo) & (dates <= hi))
         if not rows.any() or len(dates[known].unique()) < 2:
             continue
-        model = _fit_on(params, ds, known)
+        model = _fit_on(params, ds, known, span)
         X = ds.X.loc[rows]
         pred = model.predict(X, num_iteration=getattr(model, "best_iteration_", None))
         parts.append(pd.Series(pred, index=X.index, name="score"))

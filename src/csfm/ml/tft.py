@@ -286,7 +286,12 @@ def train_tft(s: Settings, run_id: str = "default") -> dict:
 
     ds = build_dataset(s)
     train_ds, test_ds = split_train_test(
-        ds, s.splits.train_start, s.splits.train_end, s.splits.test_start, s.splits.test_end
+        ds,
+        s.splits.train_start,
+        s.splits.train_end,
+        s.splits.test_start,
+        s.splits.test_end,
+        purge_days=s.cv.purge_horizon_days,
     )
 
     # Static covariates: sector + log-mcap bucket per symbol.

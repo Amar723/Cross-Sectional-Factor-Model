@@ -91,9 +91,20 @@ def split_train_test(
     train_end: str,
     test_start: str,
     test_end: str,
+    *,
+    purge_days: int,
 ) -> tuple[TrainingDataset, TrainingDataset]:
-    """Sub-select train and test windows by date."""
-    train_mask = (ds.dates >= pd.Timestamp(train_start)) & (ds.dates <= pd.Timestamp(train_end))
+    """Sub-select train and test windows by date.
+
+    A train row dated ``t`` is kept only if its label ends before the test starts
+    (``t + purge_days < test_start``): a 12-month label from late in the train window
+    would otherwise carry test-period returns into tuning.
+    """
+    train_mask = (
+        (ds.dates >= pd.Timestamp(train_start))
+        & (ds.dates <= pd.Timestamp(train_end))
+        & (ds.dates + pd.Timedelta(days=purge_days) < pd.Timestamp(test_start))
+    )
     test_mask = (ds.dates >= pd.Timestamp(test_start)) & (ds.dates <= pd.Timestamp(test_end))
 
     def slice_with_mask(mask):

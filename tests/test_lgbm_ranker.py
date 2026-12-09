@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from csfm.ml.dataset import TrainingDataset, group_sizes_per_date
+from csfm.ml.dataset import TrainingDataset, group_sizes_per_date, split_train_test
 from csfm.ml.lgbm_ranker import (
     _fit_one,
     _params_from_settings,
@@ -82,9 +82,51 @@ def test_purged_cv_returns_finite_score(tmp_settings):
     assert np.isfinite(score)
 
 
+def _monthly_ds(end: str = "2022-12-01") -> TrainingDataset:
+    """Two symbols on the first of each month from 2018: date structure only."""
+    dates = pd.date_range("2018-01-01", end, freq="MS")
+    idx = pd.MultiIndex.from_product([dates, ["A", "B"]], names=["date", "symbol"])
+    return TrainingDataset(
+        X=pd.DataFrame({"f": np.arange(len(idx), dtype=float)}, index=idx),
+        y=pd.Series(0.0, index=idx),
+        dates=pd.DatetimeIndex(idx.get_level_values("date")),
+        feature_cols=["f"],
+    )
+
+
+class _Stub:
+    def predict(self, X, num_iteration=None):
+        return np.zeros(len(X))
+
+
+def test_tuning_window_drops_labels_that_reach_the_test_period():
+    train, test = split_train_test(
+        _monthly_ds(), "2018-01-01", "2020-12-31", "2021-01-01", "2022-12-31", purge_days=190
+    )
+    # 2020-06-01 + 190d = 2020-12-08 is the last label to end before 2021
+    assert train.dates.max() == pd.Timestamp("2020-06-01")
+    assert test.dates.min() == pd.Timestamp("2021-01-01")
+
+
+def test_refit_purges_fit_labels_that_reach_the_early_stopping_set(monkeypatch):
+    from csfm.ml import lgbm_ranker
+
+    ds = _monthly_ds("2020-12-01")
+    seen = {}
+
+    def fake_fit_one(params, Xt, yt, dt, Xv, yv, dv):
+        seen["fit"], seen["val"] = dt, dv
+        return _Stub(), 0.0
+
+    monkeypatch.setattr(lgbm_ranker, "_fit_one", fake_fit_one)
+    span = pd.Timedelta(days=190)
+    lgbm_ranker._fit_on({}, ds, np.ones(len(ds.dates), dtype=bool), span)
+    assert len(seen["fit"]) and len(seen["val"])
+    assert seen["fit"].max() + span < seen["val"].min()
+
+
 def test_walk_forward_only_trains_on_labels_finished_before_each_year(tmp_settings, monkeypatch):
     from csfm.ml import lgbm_ranker
-    from csfm.ml.dataset import TrainingDataset
 
     s = tmp_settings
     s.cv.purge_horizon_days = 190
@@ -93,23 +135,12 @@ def test_walk_forward_only_trains_on_labels_finished_before_each_year(tmp_settin
         "2021-01-01",
         "2022-12-31",
     )
-    dates = pd.date_range("2018-01-01", "2022-12-01", freq="MS")
-    idx = pd.MultiIndex.from_product([dates, ["A", "B"]], names=["date", "symbol"])
-    ds = TrainingDataset(
-        X=pd.DataFrame({"f": np.arange(len(idx), dtype=float)}, index=idx),
-        y=pd.Series(0.0, index=idx),
-        dates=pd.DatetimeIndex(idx.get_level_values("date")),
-        feature_cols=["f"],
-    )
+    ds = _monthly_ds()
     fitted: list[pd.DatetimeIndex] = []
 
-    class Stub:
-        def predict(self, X, num_iteration=None):
-            return np.zeros(len(X))
-
-    def fake_fit(params, ds_, mask):
+    def fake_fit(params, ds_, mask, span):
         fitted.append(pd.DatetimeIndex(ds_.dates[mask]))
-        return Stub()
+        return _Stub()
 
     monkeypatch.setattr(lgbm_ranker, "_fit_on", fake_fit)
     _, scores = lgbm_ranker._walk_forward(s, ds, {})
