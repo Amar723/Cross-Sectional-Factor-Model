@@ -20,6 +20,7 @@ from ..logging_setup import get_logger
 from .fund import (
     COST_PARTS,
     build_market,
+    calibrate_expected_returns,
     choose_weighting,
     load_scores,
     pre_test_market,
@@ -106,8 +107,18 @@ def run_check(
 
     rows = []
     for seed in range(n):
-        ranks = smoothed_ranks(random_scores(scores, rho, seed), f.score_smoothing)
-        sm = summarise(simulate(replace(m, ranks=ranks.reindex(m.reviews)), f, tiered).periods, f)
+        rand = random_scores(scores, rho, seed)
+        ranks = smoothed_ranks(rand, f.score_smoothing)
+        # Each random fund calibrates its own forecasts; the model's would leak its ranking.
+        expected, _ = calibrate_expected_returns(
+            rand, pd.DataFrame(), s, realised=m.extras["calibration_returns"]
+        )
+        rm = replace(
+            m,
+            ranks=ranks.reindex(m.reviews),
+            expected_return=None if expected is None else expected.reindex(m.reviews),
+        )
+        sm = summarise(simulate(rm, f, tiered).periods, f)
         rows.append({"seed": seed, **{k: sm[k] for k in (*MEASURES, "avg_monthly_turnover")}})
         if (seed + 1) % 25 == 0:
             log.info("Random-score funds: %d/%d", seed + 1, n)

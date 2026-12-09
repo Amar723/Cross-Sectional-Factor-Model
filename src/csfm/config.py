@@ -351,6 +351,9 @@ class FundCfg(BaseModel):
     min_half_spread_bps: float = 20.0
     impact_vol_mult: float = 0.5
     cost_multiplier: float = 1.0
+    cost_aware_selection: bool = True
+    replacement_cost_hurdle: float = Field(default=1.25, ge=1.0)
+    alpha_calibration_min_months: int = Field(default=12, ge=1)
     mgmt_fee: float = 0.0154
     perf_fee: float = 0.205
     cash_rate_path: str = "reference/rba_cash_rate.csv"
@@ -363,6 +366,23 @@ class CostsCfg(BaseModel):
     half_spread_floor_bps: float = 2.0
     impact_coefficient: float = 0.10
     short_borrow_bps: float = 50.0
+
+
+class DelistingCfg(BaseModel):
+    """Source-linked ASX terminal outcomes and unknown-outcome sensitivity."""
+
+    enabled: bool = True
+    outcomes_path: str = "conf/asx_delisting_outcomes.csv"
+    stale_calendar_days: int = Field(default=30, ge=1)
+    unknown_return: float = Field(default=-0.30, ge=-1.0)
+    sensitivity_returns: list[float] = Field(default_factory=lambda: [-1.0, -0.30, 0.0])
+
+    @field_validator("sensitivity_returns")
+    @classmethod
+    def _validate_sensitivity_returns(cls, values: list[float]) -> list[float]:
+        if not values or any(value < -1.0 for value in values):
+            raise ValueError("sensitivity_returns must be non-empty and no return may be below -1")
+        return values
 
 
 class ReportingCfg(BaseModel):
@@ -421,6 +441,7 @@ class Settings(BaseSettings):
     portfolio: PortfolioCfg = Field(default_factory=PortfolioCfg)
     costs: CostsCfg = Field(default_factory=CostsCfg)
     fund: FundCfg = Field(default_factory=FundCfg)
+    delistings: DelistingCfg = Field(default_factory=DelistingCfg)
     reporting: ReportingCfg = Field(default_factory=ReportingCfg)
     logging: LoggingCfg = Field(default_factory=LoggingCfg)
 

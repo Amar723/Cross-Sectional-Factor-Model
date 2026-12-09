@@ -160,6 +160,9 @@ fund:                          # pre-registered rules: docs/fund_rules.md (chang
   min_half_spread_bps: 20
   impact_vol_mult: 0.5
   cost_multiplier: 1.0
+  cost_aware_selection: true
+  replacement_cost_hurdle: 1.25
+  alpha_calibration_min_months: 12
   mgmt_fee: 0.0154
   perf_fee: 0.205
   cash_rate_path: reference/rba_cash_rate.csv
@@ -171,6 +174,13 @@ costs:
   half_spread_floor_bps: 2.0   # if Corwin-Schultz fails
   impact_coefficient: 0.10     # cost = c * sqrt(participation)
   short_borrow_bps: 50.0
+
+delistings:
+  enabled: true
+  outcomes_path: conf/asx_delisting_outcomes.csv
+  stale_calendar_days: 30
+  unknown_return: -0.30
+  sensitivity_returns: [-1.0, -0.30, 0.0]
 
 reporting:
   output_dir: reports

@@ -1,0 +1,7 @@
+symbol,company_name,isin,effective_date,reason,outcome_type,cash_per_share,acquirer_symbol,exchange_ratio,source_url,notes
+FXJ,Fairfax Media Limited,,2018-12-07,acquisition,mixed,0.025,NEC,0.3627,https://announcements.asx.com.au/asxpdf/20181207/pdf/4411kg1z1b7tdw.pdf,Nine merger implemented with cash and scrip
+HSO,Healthscope Ltd,AU000000HSO1,2019-05-24,acquisition,cash,2.465,,0,https://announcements.asx.com.au/asxpdf/20190416/pdf/444cgnq86rpscl.pdf,Brookfield scheme cash consideration; earlier dividend is represented in adjusted prices
+SYD,Sydney Airport Limited,AU000000SYD9,2022-03-09,acquisition,cash,8.75,,0,https://announcements.asx.com.au/asxpdf/20220309/pdf/456vhbqrmbwd4m.pdf,Sydney Aviation Alliance cash acquisition
+CWN,Crown Ltd,AU000000CWN6,2022-06-24,acquisition,cash,13.10,,0,https://announcements.asx.com.au/asxpdf/20220624/pdf/45b6xhnyrmhf97.pdf,Blackstone cash acquisition
+OZL,OZ Minerals Ltd,AU000000OZL8,2023-05-02,acquisition,cash,28.25,,0,https://announcements.asx.com.au/asxpdf/20230413/pdf/45nm6dqngdqp8y.pdf,BHP acquisition including the documented special dividend
+NCM,Newcrest Mining Ltd,AU000000NCM7,2023-11-06,acquisition,mixed,1.10,NEM,0.4,https://announcements.asx.com.au/asxpdf/20231106/pdf/05x195pxk8fhxg.pdf,Newmont scrip consideration plus special dividend

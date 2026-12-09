@@ -24,6 +24,7 @@ import pandas as pd
 
 from ..config import FundCfg, Settings
 from ..logging_setup import get_logger
+from .fund_execution import execute_weight_orders
 
 log = get_logger(__name__)
 
@@ -191,6 +192,105 @@ def trade_cost(
     return trade_cost_parts(delta, adv, vol, half_spread_bps, f)["cost"]
 
 
+def select_cost_aware_book(
+    keep: list[str],
+    ranks: pd.Series,
+    current: pd.Series,
+    expected_return: pd.Series | None,
+    adv: pd.Series,
+    vol: pd.Series,
+    half_spread_bps: pd.Series,
+    f: FundCfg,
+) -> tuple[list[str], list[dict[str, Any]]]:
+    """Select entrants and optional replacements after estimating their trading costs.
+
+    Forced exits have already been removed from ``keep``.  A continuing holding is only
+    replaced when its forecast disadvantage is greater than 1.25 times the estimated
+    sell-and-buy cost (configurable through ``replacement_cost_hurdle``).
+    """
+    keep = sorted(set(keep), key=lambda symbol: float(ranks.get(symbol, np.inf)))
+    candidates = [
+        str(symbol)
+        for symbol in ranks.sort_values().index
+        if ranks[symbol] <= f.buy_rank and str(symbol) not in keep
+    ]
+    decisions: list[dict[str, Any]] = []
+    if not f.cost_aware_selection or expected_return is None:
+        book = sorted(set(keep) | set(candidates), key=lambda symbol: float(ranks[symbol]))
+        return book[: f.max_names], decisions
+
+    expected = expected_return.reindex(ranks.index).astype(float)
+    position_weight = (1.0 - f.cash_target) / max(f.min_names, len(keep), 1)
+
+    def one_way_cost(symbol: str, weight: float) -> float:
+        return trade_cost_parts(pd.Series({symbol: weight}), adv, vol, half_spread_bps, f)["cost"]
+
+    def entry_utility(symbol: str) -> float:
+        alpha = float(expected.get(symbol, np.nan))
+        return (
+            -np.inf
+            if not np.isfinite(alpha)
+            else position_weight * alpha - one_way_cost(symbol, position_weight)
+        )
+
+    # When there are genuine vacancies, forecast return net of entry cost decides which
+    # top-20 names enter first.  Rank breaks ties deterministically.
+    candidates.sort(key=lambda symbol: (-entry_utility(symbol), float(ranks[symbol])))
+    book = keep.copy()
+    while candidates and len(book) < f.max_names:
+        candidate = candidates.pop(0)
+        book.append(candidate)
+        decisions.append(
+            {
+                "candidate": candidate,
+                "incumbent": None,
+                "decision": "enter_vacancy",
+                "expected_benefit": float(position_weight * expected.get(candidate, np.nan)),
+                "estimated_cost": one_way_cost(candidate, position_weight),
+                "required_benefit": one_way_cost(candidate, position_weight),
+            }
+        )
+
+    # A full book is different: compare the best remaining candidate with the weakest
+    # continuing holding and include both sides of the trade in the hurdle.
+    for candidate in candidates:
+        continuing = [symbol for symbol in book if symbol in current.index and current[symbol] > 0]
+        if not continuing:
+            break
+        incumbent = min(
+            continuing,
+            key=lambda symbol: (
+                float(expected.get(symbol, -np.inf)),
+                -float(ranks.get(symbol, np.inf)),
+            ),
+        )
+        candidate_alpha = float(expected.get(candidate, np.nan))
+        incumbent_alpha = float(expected.get(incumbent, np.nan))
+        if not np.isfinite(candidate_alpha) or not np.isfinite(incumbent_alpha):
+            continue
+        sell_weight = float(current.get(incumbent, position_weight))
+        estimated_cost = one_way_cost(incumbent, -sell_weight) + one_way_cost(
+            candidate, sell_weight
+        )
+        benefit = sell_weight * (candidate_alpha - incumbent_alpha)
+        required = f.replacement_cost_hurdle * estimated_cost
+        accepted = benefit > required
+        decisions.append(
+            {
+                "candidate": candidate,
+                "incumbent": incumbent,
+                "decision": "replace" if accepted else "reject_replacement",
+                "expected_benefit": benefit,
+                "estimated_cost": estimated_cost,
+                "required_benefit": required,
+            }
+        )
+        if accepted:
+            book.remove(incumbent)
+            book.append(candidate)
+    return sorted(book, key=lambda symbol: float(ranks[symbol])), decisions
+
+
 def apply_fees(periods: pd.DataFrame, f: FundCfg) -> pd.DataFrame:
     """Add ``net_ret``: management fee accrued per period, performance fee settled each
     30 June (and at the last period) on outperformance above a relative high-water mark.
@@ -252,6 +352,10 @@ class Market:
     bench_ret: pd.Series  # exec_i -> exec_{i+1}
     bench_review_ret: pd.Series  # review_i -> review_{i+1} (for the stop trigger)
     cash_rate: pd.Series  # annual decimal, at exec dates
+    expected_return: pd.DataFrame | None = None  # frozen, pre-test 12-month alpha calibration
+    daily_price: pd.DataFrame | None = None  # adjusted close, every ASX session
+    daily_value: pd.DataFrame | None = None  # raw close * volume, every ASX session
+    delisting_events: list[Any] = field(default_factory=list)
     extras: dict = field(default_factory=dict)
 
 
@@ -267,6 +371,52 @@ def smoothed_ranks(scores: pd.Series, months: int) -> pd.DataFrame:
     return smooth.rank(axis=1, ascending=False, method="first")
 
 
+def calibration_returns(
+    prices: pd.DataFrame, s: Settings, unknown_delisting_return: float | None = None
+) -> pd.Series:
+    """12-month forward log returns with terminal payouts, the target of the calibration."""
+    from ..data.asx.delistings import terminal_returns
+    from ..ml.labels import compute_forward_returns
+
+    terminal, _ = terminal_returns(prices, s, unknown_return=unknown_delisting_return)
+    return compute_forward_returns(
+        prices,
+        horizon=s.label.forward_horizon_days,
+        delisting_return=None,
+        delisting_returns=terminal,
+    )["fwd_ret"]
+
+
+def calibrate_expected_returns(
+    scores: pd.Series,
+    prices: pd.DataFrame,
+    s: Settings,
+    unknown_delisting_return: float | None = None,
+    realised: pd.Series | None = None,
+) -> tuple[pd.DataFrame | None, dict[str, float]]:
+    """Map score percentiles to 12-month excess returns using pre-test data only.
+
+    ``realised`` (forward returns from :func:`calibration_returns`) skips recomputing them.
+    """
+    score_pct = scores.unstack("symbol").sort_index().rank(axis=1, pct=True)  # noqa: PD010
+    if realised is None:
+        realised = calibration_returns(prices, s, unknown_delisting_return)
+    calibration_end = min(
+        pd.Timestamp(s.models.composite.select_end),
+        pd.Timestamp(s.splits.train_end),
+    )
+    x = cast(pd.Series, (score_pct - 0.5).stack()).rename("x")  # noqa: PD013
+    joined = pd.concat([x, realised.rename("y")], axis=1).dropna()
+    joined = joined[joined.index.get_level_values("date") <= calibration_end]
+    joined["y"] = joined["y"] - joined.groupby(level="date")["y"].transform("mean")
+    months = joined.index.get_level_values("date").nunique()
+    if months < s.fund.alpha_calibration_min_months or float((joined["x"] ** 2).sum()) == 0:
+        return None, {"months": float(months), "slope": float("nan")}
+    slope = max(0.0, float((joined["x"] * joined["y"]).sum() / (joined["x"] ** 2).sum()))
+    expected = (score_pct - 0.5) * slope
+    return expected, {"months": float(months), "slope": slope}
+
+
 # ---------------------------------------------------------------------------
 # simulation
 # ---------------------------------------------------------------------------
@@ -278,12 +428,15 @@ class SimResult:
     holdings: pd.DataFrame  # (review, symbol) -> post-trade weight, rank, sector ...
     triggers: pd.DataFrame  # stop-loss review triggers
     live_book: pd.DataFrame  # decided at the last review, to trade next day
+    orders: pd.DataFrame = field(default_factory=pd.DataFrame)
+    fills: pd.DataFrame = field(default_factory=pd.DataFrame)
+    decisions: pd.DataFrame = field(default_factory=pd.DataFrame)
 
 
 def simulate(m: Market, f: FundCfg, tiered: bool) -> SimResult:
     w = pd.Series(dtype=float)  # pre-trade weights at the current execution
     basis: dict[str, float] = {}  # average cost (adjusted price) per holding
-    rows, snaps, trig = [], [], []
+    rows, snaps, trig, order_rows, fill_rows, decision_rows = [], [], [], [], [], []
     live = pd.DataFrame()
     n = len(m.reviews)
     for i, d in enumerate(m.reviews):
@@ -323,11 +476,22 @@ def simulate(m: Market, f: FundCfg, tiered: bool) -> SimResult:
                 if sold:
                     keep.remove(h)
                     stop_sold.add(h)
-        top = ranks.index[(ranks <= f.buy_rank).to_numpy()]
-        buys = [str(s_) for s_ in top if s_ not in keep]
-        book = sorted(set(keep) | set(buys), key=lambda x: ranks[x])
-        if len(book) > f.max_names:
-            book = book[: f.max_names]
+
+        expected = None
+        if m.expected_return is not None and d in m.expected_return.index:
+            expected = _row(m.expected_return, d)
+        book, decisions = select_cost_aware_book(
+            keep,
+            ranks,
+            w,
+            expected,
+            _row(m.adv, d),
+            _row(m.vol, d),
+            _row(m.half_spread_bps, d),
+            f,
+        )
+        for decision in decisions:
+            decision_rows.append({"review": d, **decision})
         if len(book) < f.min_names:
             extra = [str(s_) for s_ in ranks.sort_values().index if s_ not in book]
             book += extra[: f.min_names - len(book)]
@@ -344,18 +508,58 @@ def simulate(m: Market, f: FundCfg, tiered: bool) -> SimResult:
         delta = new.reindex(new.index.union(w.index)).fillna(0.0) - w.reindex(
             new.index.union(w.index)
         ).fillna(0.0)
-        parts = trade_cost_parts(
-            delta, _row(m.adv, d), _row(m.vol, d), _row(m.half_spread_bps, d), f
+
+        end = (
+            m.execs[i + 1]
+            if i < n - 1
+            else (
+                pd.Timestamp(m.daily_price.index.max()) + pd.Timedelta(days=1)
+                if m.daily_price is not None and len(m.daily_price.index)
+                else e + pd.Timedelta(days=1)
+            )
         )
-        cost = parts.pop("cost")
+        execution = None
+        if m.daily_price is not None and m.daily_value is not None:
+            execution = execute_weight_orders(
+                delta,
+                e,
+                end,
+                m.daily_price,
+                m.daily_value,
+                _row(m.half_spread_bps, d),
+                _row(m.vol, d),
+                f,
+            )
+            actual_delta = execution.actual_delta.reindex(delta.index).fillna(0.0)
+            actual_new = w.reindex(delta.index).fillna(0.0) + actual_delta
+            actual_new = actual_new[actual_new > 1e-12]
+            parts_all = execution.cost_parts.copy()
+            if not execution.orders.empty:
+                order_rows.extend(
+                    execution.orders.assign(review=d, execution_start=e).to_dict("records")
+                )
+            if not execution.fills.empty:
+                fill_rows.extend(execution.fills.assign(review=d).to_dict("records"))
+        else:
+            actual_delta = delta
+            actual_new = new
+            parts_all = trade_cost_parts(
+                actual_delta,
+                _row(m.adv, d),
+                _row(m.vol, d),
+                _row(m.half_spread_bps, d),
+                f,
+            )
+        cost = float(parts_all["cost"])
+        parts = {key: float(parts_all[key]) for key in COST_PARTS}
         why = dict.fromkeys(TURNOVER_REASONS, 0.0)
-        for key, dw in delta.items():
+        for key, dw in actual_delta.items():
             sym = str(key)
-            if dw == 0:
+            if abs(dw) <= 1e-12:
                 continue
             if float(w.get(sym, 0.0)) <= 0:
                 why["entry"] += dw
-            elif new.get(sym, 0.0) > 0:
+            elif actual_new.get(sym, 0.0) > 0:
                 why["resize"] += abs(dw)
             elif sym in stop_sold:
                 why["exit_stop"] += -dw
@@ -365,39 +569,81 @@ def simulate(m: Market, f: FundCfg, tiered: bool) -> SimResult:
                 why["exit_rank"] += -dw
             else:  # cut to the 25-name cap, or a limit left it no weight
                 why["exit_cut"] += -dw
-            if dw > 0:
-                p = _num(m.exec_px.loc[e, sym]) if sym in m.exec_px.columns else math.nan
-                old = float(w.get(sym, 0.0))
-                if not math.isnan(p) and p > 0:
-                    basis[sym] = (
-                        p
-                        if old <= 0 or sym not in basis
-                        else ((old + dw) / (old / basis[sym] + dw / p))
+
+        # Update average cost from the prices at which buys really filled.  The legacy
+        # synthetic-test path has one immediate fill at the execution close.
+        buys_for_basis: list[tuple[str, float, float]] = []
+        if execution is not None and not execution.fills.empty:
+            for fill in execution.fills.itertuples(index=False):
+                if _num(fill.fill_weight) > 0:
+                    buys_for_basis.append(
+                        (str(fill.symbol), _num(fill.fill_weight), _num(fill.price))
                     )
-            elif new.get(sym, 0.0) <= 0:
+        else:
+            for sym, dw in actual_delta[actual_delta > 0].items():
+                p = _num(m.exec_px.loc[e, sym]) if sym in m.exec_px.columns else math.nan
+                buys_for_basis.append((str(sym), float(dw), p))
+        bought_so_far: dict[str, float] = {}
+        for sym, bought, price in buys_for_basis:
+            if not np.isfinite(price) or price <= 0:
+                continue
+            old = float(w.get(sym, 0.0)) + bought_so_far.get(sym, 0.0)
+            basis[sym] = (
+                price
+                if old <= 0 or sym not in basis
+                else ((old + bought) / (old / basis[sym] + bought / price))
+            )
+            bought_so_far[sym] = bought_so_far.get(sym, 0.0) + bought
+        for sym in list(basis):
+            if actual_new.get(sym, 0.0) <= 0:
                 basis.pop(sym, None)
 
         snap = pd.DataFrame(
             {
                 "date": d,
-                "symbol": new.index,
-                "weight": new.to_numpy(),
-                "rank": ranks.reindex(new.index).to_numpy(),
-                "sector": sector.reindex(new.index).to_numpy(),
-                "explorer": explorer.reindex(new.index).to_numpy(),
+                "symbol": actual_new.index,
+                "weight": actual_new.to_numpy(),
+                "rank": ranks.reindex(actual_new.index).to_numpy(),
+                "sector": sector.reindex(actual_new.index).to_numpy(),
+                "explorer": explorer.reindex(actual_new.index).to_numpy(),
             }
         )
         snaps.append(snap)
-        cash = 1.0 - float(new.sum())
+        cash = 1.0 - float(actual_new.sum())
         if i == n - 1:
             live = snap
             break
 
-        r = _row(m.period_ret, e).reindex(new.index).fillna(0.0)
-        start, end = e, m.execs[i + 1]
+        start = e
         rc = float(m.cash_rate.get(e, 0.0)) * (end - start).days / 365.25
-        values = new * (1.0 + r)
-        cash_val = (cash - cost) * (1.0 + rc)
+        if execution is None:
+            r = _row(m.period_ret, e).reindex(actual_new.index).fillna(0.0)
+            values = actual_new * (1.0 + r)
+            cash_val = (cash - cost) * (1.0 + rc)
+        else:
+            start_px = _row(m.exec_px, e).reindex(actual_new.index).astype(float)
+            shares = w.reindex(actual_new.index).fillna(0.0) / start_px
+            shares = shares.replace([np.inf, -np.inf], np.nan).fillna(0.0)
+            for fill in execution.fills.itertuples(index=False):
+                shares.loc[str(fill.symbol)] = shares.get(str(fill.symbol), 0.0) + _num(
+                    fill.fill_weight
+                ) / _num(fill.price)
+            # The period-return endpoint contains the sourced delisting settlement where
+            # applicable; for ordinary names it is exactly the next execution price.
+            r = _row(m.period_ret, e).reindex(actual_new.index)
+            end_px = start_px * (1.0 + r)
+            daily = cast(pd.DataFrame, m.daily_price)  # always set when execution ran
+            fallback_end = daily.loc[daily.index < end].ffill().iloc[-1]
+            end_px = end_px.where(end_px.notna(), fallback_end.reindex(actual_new.index))
+            values = shares * end_px.fillna(start_px)
+
+            annual_rate = float(m.cash_rate.get(e, 0.0))
+            cash_val = (1.0 - float(w.sum())) * (1.0 + annual_rate * (end - start).days / 365.25)
+            if not execution.fills.empty:
+                for fill in execution.fills.itertuples(index=False):
+                    remaining_days = max(0, (end - pd.Timestamp(cast(Any, fill.date))).days)
+                    cash_flow = -_num(fill.fill_weight) - _num(fill.cost)
+                    cash_val += cash_flow * (1.0 + annual_rate * remaining_days / 365.25)
         total = _num(values.sum()) + cash_val
         rows.append(
             {
@@ -407,12 +653,18 @@ def simulate(m: Market, f: FundCfg, tiered: bool) -> SimResult:
                 "ret": total - 1.0,
                 "cost": cost,
                 **parts,
-                "turnover": float(delta.abs().sum()),
+                "turnover": float(actual_delta.abs().sum()),
+                "requested_turnover": float(delta.abs().sum()),
+                "unfilled_turnover": float((delta - actual_delta).abs().sum()),
                 **{f"turnover_{k}": v for k, v in why.items()},
-                "n_names": len(new),
+                "n_names": len(actual_new),
                 "cash": cash,
-                "top5": float(new.nlargest(5).sum()),
-                "eff_n": float(1.0 / ((new / new.sum()) ** 2).sum()) if len(new) else 0.0,
+                "top5": float(actual_new.nlargest(5).sum()),
+                "eff_n": (
+                    float(1.0 / ((actual_new / actual_new.sum()) ** 2).sum())
+                    if len(actual_new)
+                    else 0.0
+                ),
                 "bench": float(m.bench_ret.get(e, np.nan)),
             }
         )
@@ -420,7 +672,15 @@ def simulate(m: Market, f: FundCfg, tiered: bool) -> SimResult:
 
     periods = pd.DataFrame(rows)
     holdings = pd.concat(snaps, ignore_index=True) if snaps else pd.DataFrame()
-    return SimResult(periods, holdings, pd.DataFrame(trig), live)
+    return SimResult(
+        periods,
+        holdings,
+        pd.DataFrame(trig),
+        live,
+        pd.DataFrame(order_rows),
+        pd.DataFrame(fill_rows),
+        pd.DataFrame(decision_rows),
+    )
 
 
 def _rel_3m(m: Market, i: int, sym: str) -> float:
@@ -541,6 +801,9 @@ def write_outputs(out_dir: Path, res: SimResult, summary: dict, f: FundCfg) -> N
     res.holdings.to_csv(out_dir / "fund_holdings.csv", index=False)
     res.triggers.to_csv(out_dir / "fund_stop_triggers.csv", index=False)
     res.live_book.to_csv(out_dir / "fund_live_book.csv", index=False)
+    res.orders.to_csv(out_dir / "fund_orders.csv", index=False)
+    res.fills.to_csv(out_dir / "fund_fills.csv", index=False)
+    res.decisions.to_csv(out_dir / "fund_selection_decisions.csv", index=False)
     (out_dir / "fund_summary.json").write_text(json.dumps(summary, indent=2, default=str))
 
 
@@ -549,13 +812,19 @@ def write_outputs(out_dir: Path, res: SimResult, summary: dict, f: FundCfg) -> N
 # ---------------------------------------------------------------------------
 
 
-def build_market(s: Settings, scores: pd.Series, pre_test: bool = False) -> Market:
+def build_market(
+    s: Settings,
+    scores: pd.Series,
+    pre_test: bool = False,
+    unknown_delisting_return: float | None = None,
+) -> Market:
     """Align prices, eligibility, scores, the cash rate and the benchmark on review dates.
 
     ``pre_test`` builds the fund on ``splits.train_start`` to ``train_end`` from prices dated
     before the test starts, for decisions made before it: a stock halted in late 2020 is
     not yet known to resume or delist in 2021.
     """
+    from ..data.asx.delistings import sensitivity_frame, terminal_returns
     from ..data.asx.universe import load_eligibility
     from ..data.store import load_prices
     from ..ml.labels import holding_returns
@@ -566,8 +835,10 @@ def build_market(s: Settings, scores: pd.Series, pre_test: bool = False) -> Mark
     prices = load_prices(s)
     prices["symbol"] = prices["symbol"].astype(str)
     prices["date"] = pd.to_datetime(prices["date"])
+    calibration_prices = prices
     if pre_test:
         prices = prices[prices["date"] < pd.Timestamp(s.splits.test_start)]
+        calibration_prices = prices
         lo, hi = pd.Timestamp(s.splits.train_start), pd.Timestamp(s.splits.train_end)
     else:
         lo, hi = pd.Timestamp(s.splits.test_start), pd.Timestamp(s.splits.test_end)
@@ -582,9 +853,15 @@ def build_market(s: Settings, scores: pd.Series, pre_test: bool = False) -> Mark
     px = prices.drop_duplicates(["date", "symbol"], keep="last")
     adj = px.pivot(index="date", columns="symbol", values="adj_close").sort_index()  # noqa: PD010
     filled = adj.ffill()
-    dr = s.label.delisting_return
-    period_ret = holding_returns(prices, execs, dr).unstack("symbol")  # noqa: PD010
-    review_ret = holding_returns(prices, reviews, dr).unstack("symbol")  # noqa: PD010
+    terminal, delisting_events = terminal_returns(
+        prices, s, unknown_return=unknown_delisting_return
+    )
+    period_ret = holding_returns(prices, execs, delisting_returns=terminal).unstack("symbol")  # noqa: PD010
+    review_ret = holding_returns(prices, reviews, delisting_returns=terminal).unstack("symbol")  # noqa: PD010
+    realised = calibration_returns(calibration_prices, s, unknown_delisting_return)
+    expected_return, calibration = calibrate_expected_returns(
+        scores, calibration_prices, s, realised=realised
+    )
 
     traded_on = pd.DataFrame(
         np.where(adj.notna().to_numpy(), adj.index.to_numpy()[:, None], np.datetime64("NaT")),
@@ -631,6 +908,13 @@ def build_market(s: Settings, scores: pd.Series, pre_test: bool = False) -> Mark
     rate = rba.set_index("date")["cash_rate"].sort_index() / 100.0
     cash_rate = rate.reindex(rate.index.union(execs)).ffill().reindex(execs)
 
+    daily_value = None
+    if "volume" in px.columns and "close" in px.columns:
+        value_rows = px.assign(value_traded=px["close"].astype(float) * px["volume"].astype(float))
+        daily_value = value_rows.pivot(  # noqa: PD010
+            index="date", columns="symbol", values="value_traded"
+        ).sort_index()
+
     axso = period_ret.get(s.universe.benchmark_symbol)
     return Market(
         reviews=reviews,
@@ -648,7 +932,18 @@ def build_market(s: Settings, scores: pd.Series, pre_test: bool = False) -> Mark
         bench_ret=bench,
         bench_review_ret=bench_review,
         cash_rate=cash_rate,
-        extras={"axso_period_ret": axso},
+        expected_return=(expected_return.reindex(reviews) if expected_return is not None else None),
+        daily_price=filled,
+        daily_value=daily_value,
+        delisting_events=delisting_events,
+        extras={
+            "axso_period_ret": axso,
+            "alpha_calibration": calibration,
+            "calibration_returns": realised,
+            "delisting_sensitivity": sensitivity_frame(
+                delisting_events, s.delistings.sensitivity_returns
+            ),
+        },
     )
 
 
@@ -743,10 +1038,56 @@ def run_fund(
             "cost_multiplier": f.cost_multiplier,
             "stop_triggers": len(res.triggers),
             "stop_sales": int(res.triggers["sold"].sum()) if len(res.triggers) else 0,
+            "alpha_calibration": m.extras.get("alpha_calibration", {}),
+            "replacement_decisions": int(len(res.decisions)),
+            "replacements_accepted": int(res.decisions["decision"].eq("replace").sum())
+            if len(res.decisions)
+            else 0,
+            "replacements_rejected": int(res.decisions["decision"].eq("reject_replacement").sum())
+            if len(res.decisions)
+            else 0,
+            "orders_requested_notional": float(
+                res.orders.get("requested_notional", pd.Series(dtype=float)).sum()
+            ),
+            "orders_filled_notional": float(
+                res.orders.get("filled_notional", pd.Series(dtype=float)).sum()
+            ),
+            "orders_unfilled_notional": float(
+                res.orders.get("unfilled_notional", pd.Series(dtype=float)).sum()
+            ),
         }
     )
+
+    sensitivity: list[dict[str, Any]] = []
+    for assumed_return in s.delistings.sensitivity_returns:
+        if np.isclose(assumed_return, s.delistings.unknown_return):
+            scenario = summary
+            unknown_events = [event for event in m.delisting_events if not event.identified_outcome]
+        else:
+            scenario_market = build_market(
+                s, scores, unknown_delisting_return=float(assumed_return)
+            )
+            scenario_result = simulate(scenario_market, f, tiered)
+            scenario = summarise(scenario_result.periods, f)
+            unknown_events = [
+                event for event in scenario_market.delisting_events if not event.identified_outcome
+            ]
+        sensitivity.append(
+            {
+                "unknown_delisting_return": float(assumed_return),
+                "unknown_events": len(unknown_events),
+                "cagr_net_of_fees": scenario["cagr_net_of_fees"],
+                "excess_cagr_net": scenario["excess_cagr_net"],
+                "max_drawdown_net": scenario["max_drawdown_net"],
+            }
+        )
+    summary["delisting_sensitivity"] = sensitivity
     out = Path(s.project_root) / "runs" / run_id / tag
     write_outputs(out, res, summary, f)
+    pd.DataFrame(sensitivity).to_csv(out / "fund_delisting_sensitivity.csv", index=False)
+    catalog_sensitivity = m.extras.get("delisting_sensitivity")
+    if isinstance(catalog_sensitivity, pd.DataFrame):
+        catalog_sensitivity.to_csv(out / "fund_unknown_delistings.csv", index=False)
 
     from ..data.asx.universe import load_security_master
     from ..factors.pipeline import load_features

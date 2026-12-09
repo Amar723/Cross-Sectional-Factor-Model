@@ -21,6 +21,7 @@ def compute_forward_returns(
     prices: pd.DataFrame,
     horizon: int = 5,
     delisting_return: float | None = None,
+    delisting_returns: dict[str, float] | None = None,
 ) -> pd.DataFrame:
     """Forward log return per (date, symbol) over ``horizon`` days of the market calendar.
 
@@ -43,13 +44,22 @@ def compute_forward_returns(
     alive = pd.DataFrame(days[:, None] <= last[None, :], index=wide.index, columns=wide.columns)
     end_alive = alive.shift(-horizon, fill_value=False)
     fwd = cast(pd.DataFrame, np.log(wide.ffill().shift(-horizon) / wide))  # NaN past calendar end
-    if delisting_return is None:
-        fwd = fwd.where(end_alive)
-    else:
-        died = (last < days[-1] - np.timedelta64(STALE_DAYS, "D"))[None, :]
-        fwd = fwd.where(end_alive | died) + np.where(
-            ~end_alive & died, np.log1p(delisting_return), 0
-        )
+    died = (last < days[-1] - np.timedelta64(STALE_DAYS, "D"))[None, :]
+    terminal = np.array(
+        [(delisting_returns or {}).get(str(symbol), delisting_return) for symbol in wide.columns],
+        dtype=object,
+    )
+    known = np.array([value is not None and np.isfinite(float(value)) for value in terminal])
+    terminal_log = np.array(
+        [
+            np.log1p(float(value)) if ok else np.nan
+            for value, ok in zip(terminal, known, strict=True)
+        ]
+    )
+    usable_terminal = died & known[None, :]
+    fwd = fwd.where(end_alive | usable_terminal) + np.where(
+        ~end_alive & usable_terminal, terminal_log[None, :], 0
+    )
     stacked = cast(pd.Series, fwd.stack(future_stack=True))  # noqa: PD013
     traded = cast(pd.Series, wide.notna().stack(future_stack=True))  # noqa: PD013
     return stacked[traded].rename("fwd_ret").to_frame().rename_axis(["date", "symbol"])
@@ -59,6 +69,7 @@ def holding_returns(
     prices: pd.DataFrame,
     dates: pd.DatetimeIndex,
     delisting_return: float | None = None,
+    delisting_returns: dict[str, float] | None = None,
 ) -> pd.Series:
     """Simple return from each date in ``dates`` to the next one, per (date, symbol).
 
@@ -79,14 +90,24 @@ def holding_returns(
     end = filled.loc[dates[1:]].to_numpy()
     log_ret = np.log(end / start)
     alive = ends[:, None] <= last[None, :]
-    if delisting_return is None:
-        log_ret = np.where(alive, log_ret, np.nan)
-    else:
-        cal_end = np.asarray(wide.index, dtype="datetime64[ns]")[-1]
-        died = (last < cal_end - np.timedelta64(STALE_DAYS, "D"))[None, :]
-        log_ret = np.where(
-            alive, log_ret, np.where(died, log_ret + np.log1p(delisting_return), np.nan)
-        )
+    cal_end = np.asarray(wide.index, dtype="datetime64[ns]")[-1]
+    died = (last < cal_end - np.timedelta64(STALE_DAYS, "D"))[None, :]
+    terminal = np.array(
+        [(delisting_returns or {}).get(str(symbol), delisting_return) for symbol in wide.columns],
+        dtype=object,
+    )
+    known = np.array([value is not None and np.isfinite(float(value)) for value in terminal])
+    terminal_log = np.array(
+        [
+            np.log1p(float(value)) if ok else np.nan
+            for value, ok in zip(terminal, known, strict=True)
+        ]
+    )
+    log_ret = np.where(
+        alive,
+        log_ret,
+        np.where(died & known[None, :], log_ret + terminal_log[None, :], np.nan),
+    )
     out = pd.DataFrame(np.expm1(log_ret), index=dates[:-1], columns=wide.columns)
     stacked = cast(pd.Series, out.stack(future_stack=True))  # noqa: PD013
     return stacked.dropna().rename("ret").rename_axis(["date", "symbol"])
@@ -98,9 +119,15 @@ def compute_labels(s: Settings, prices: pd.DataFrame) -> pd.Series:
     Order: winsorize first (clip raw outliers), then demean per date so the
     final label has zero cross-sectional mean by construction.
     """
-    fwd = compute_forward_returns(prices, s.label.forward_horizon_days, s.label.delisting_return)[
-        "fwd_ret"
-    ]
+    from ..data.asx.delistings import terminal_returns
+
+    known_terminal_returns, _ = terminal_returns(prices, s)
+    fwd = compute_forward_returns(
+        prices,
+        s.label.forward_horizon_days,
+        s.label.delisting_return,
+        known_terminal_returns,
+    )["fwd_ret"]
     lo, hi = s.label.winsorize_pct
     qlo = fwd.groupby(level="date").transform(lambda x: x.quantile(lo))
     qhi = fwd.groupby(level="date").transform(lambda x: x.quantile(hi))
